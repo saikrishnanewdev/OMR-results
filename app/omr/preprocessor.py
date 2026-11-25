@@ -39,7 +39,11 @@ REF_CORNER_POINTS = np.float32([
 ])
 
 REF_CORNER_POINTS_200 = np.float32([
-    [110.0, 410.0], [112.0, 2271.0], [1578.0, 410.0], [1562.0, 2279.0]
+    [125.0, 417.0], [125.0, 2170.0], [1525.0, 417.0], [1525.0, 2170.0]
+])
+
+REF_CORNER_POINTS_150 = np.float32([
+    [156.0, 420.0], [156.0, 2118.0], [1525.0, 420.0], [1525.0, 2118.0]
 ])
 
 
@@ -95,8 +99,8 @@ class Preprocessor:
         gray = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2GRAY)
         _, thresh = cv2.threshold(gray, 110, 255, cv2.THRESH_BINARY_INV)
 
-        left_band_xmax = int(w * 0.15)
-        right_band_xmin = int(w * 0.85)
+        left_band_xmax = int(w * 0.14)
+        right_band_xmin = int(w * 0.89)
 
         contours, _ = cv2.findContours(thresh, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
 
@@ -106,17 +110,17 @@ class Preprocessor:
         scale_x = w / float(REF_CANVAS_WIDTH)
         scale_y = h / float(REF_CANVAS_HEIGHT)
 
-        min_w = int(35 * scale_x)
-        max_w = int(60 * scale_x)
-        min_h = int(12 * scale_y)
+        min_w = int(28 * scale_x)
+        max_w = int(65 * scale_x)
+        min_h = int(10 * scale_y)
         max_h = int(30 * scale_y)
 
         for c in contours:
             x, y, bw, bh = cv2.boundingRect(c)
             area = cv2.contourArea(c)
-            if min_w <= bw <= max_w and min_h <= bh <= max_h and area > (400 * scale_x * scale_y):
+            if min_w <= bw <= max_w and min_h <= bh <= max_h and area > (200 * scale_x * scale_y):
                 aspect = float(bw) / float(bh)
-                if 1.8 <= aspect <= 3.5:
+                if 1.5 <= aspect <= 4.0:
                     if x < left_band_xmax:
                         left_marks.append((x, y, bw, bh))
                     elif x > right_band_xmin:
@@ -137,14 +141,38 @@ class Preprocessor:
 
         return left_marks, right_marks, skew_angle
 
+    @staticmethod
+    def detect_layout_type(
+        left_marks: List[Tuple[int, int, int, int]],
+        right_marks: List[Tuple[int, int, int, int]],
+        total_questions: Optional[int] = None
+    ) -> str:
+        """Determines OMR sheet layout type ('150q', '160q', or '200q')."""
+        if total_questions == 150:
+            return "150q"
+        if total_questions == 200:
+            return "200q"
+        if total_questions == 160:
+            return "160q"
+
+        if len(left_marks) >= 57 or len(right_marks) >= 57:
+            return "150q"
+        if len(left_marks) >= 53 or len(right_marks) >= 53:
+            return "200q"
+        return "160q"
+
     @classmethod
     def align_and_deskew(
-        cls, image_bgr: np.ndarray, target_w: int = REF_CANVAS_WIDTH, target_h: int = REF_CANVAS_HEIGHT
+        cls,
+        image_bgr: np.ndarray,
+        target_w: int = REF_CANVAS_WIDTH,
+        target_h: int = REF_CANVAS_HEIGHT,
+        layout_type: Optional[str] = None
     ) -> Tuple[np.ndarray, float]:
         """
-        Normalizes canvas dimensions and aligns image using dual 49-timing tracks.
-        Uses full RANSAC affine transform across 98 timing marks when both tracks are complete,
-        or 4-corner homography when partial tracks are found.
+        Normalizes canvas dimensions and aligns image using dual timing tracks.
+        Uses full RANSAC affine transform across 98 timing marks for 160Q,
+        or 4-corner homography for 150Q, 200Q, or partial tracks.
         Returns: (aligned_image_bgr, detected_skew_angle)
         """
         h, w = image_bgr.shape[:2]
@@ -155,12 +183,10 @@ class Preprocessor:
 
         # 2. Timing mark detection
         left_marks, right_marks, skew_angle = cls.detect_timing_tracks(image_bgr)
-
-        # Check if sheet is 200Q (timing mark count >= 53)
-        is_200q = (len(left_marks) >= 53 or len(right_marks) >= 53)
+        detected_layout = layout_type or cls.detect_layout_type(left_marks, right_marks)
 
         # 3. Dual-track full affine mapping (98 fiducial points for standard 160Q)
-        if not is_200q and len(left_marks) == 49 and len(right_marks) == 49:
+        if detected_layout == "160q" and len(left_marks) == 49 and len(right_marks) == 49:
             src_pts = []
             for m in left_marks:
                 src_pts.append([m[0] + m[2] / 2.0, m[1] + m[3] / 2.0])
@@ -175,14 +201,19 @@ class Preprocessor:
                 )
                 return aligned_img, skew_angle
 
-        # 4. Fallback 1: 4-Corner Homography if tracks have endpoints
+        # 4. 4-Corner Homography for 150Q, 200Q, or 160Q fallback
         if len(left_marks) >= 2 and len(right_marks) >= 2:
             tl = [left_marks[0][0] + left_marks[0][2] / 2.0, left_marks[0][1] + left_marks[0][3] / 2.0]
             bl = [left_marks[-1][0] + left_marks[-1][2] / 2.0, left_marks[-1][1] + left_marks[-1][3] / 2.0]
             tr = [right_marks[0][0] + right_marks[0][2] / 2.0, right_marks[0][1] + right_marks[0][3] / 2.0]
             br = [right_marks[-1][0] + right_marks[-1][2] / 2.0, right_marks[-1][1] + right_marks[-1][3] / 2.0]
             src_pts = np.float32([tl, bl, tr, br])
-            target_corners = REF_CORNER_POINTS_200 if is_200q else REF_CORNER_POINTS
+            if detected_layout == "150q":
+                target_corners = REF_CORNER_POINTS_150
+            elif detected_layout == "200q":
+                target_corners = REF_CORNER_POINTS_200
+            else:
+                target_corners = REF_CORNER_POINTS
             H, _ = cv2.findHomography(src_pts, target_corners)
             if H is not None:
                 aligned_img = cv2.warpPerspective(
@@ -204,8 +235,12 @@ class Preprocessor:
 
         # Anchor translation fallback
         if left_marks:
-            ref_tl_x = 110.0 if is_200q else 106.0
-            ref_tl_y = 410.0 if is_200q else 189.0
+            if detected_layout == "150q":
+                ref_tl_x, ref_tl_y = 139.0, 413.0
+            elif detected_layout == "200q":
+                ref_tl_x, ref_tl_y = 107.0, 411.0
+            else:
+                ref_tl_x, ref_tl_y = 106.0, 189.0
             tl_x = left_marks[0][0]
             tl_y = left_marks[0][1]
             dx = int(round(tl_x - ref_tl_x))

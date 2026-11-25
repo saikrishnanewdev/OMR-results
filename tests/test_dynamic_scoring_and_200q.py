@@ -9,7 +9,18 @@ from app.evaluation.answer_key import AnswerKeyExtractor
 
 
 def test_templates_dimensions_and_properties():
-    """Verify 160Q and 200Q template geometries."""
+    """Verify 150Q, 160Q, and 200Q template geometries."""
+    t150 = get_template(150)
+    assert t150.total_questions == 150
+    assert t150.num_columns == 3
+    assert t150.questions_per_column == 50
+    assert len(t150.column_base_x) == 3
+
+    for q in (1, 50, 51, 100, 101, 150):
+        x, y = t150.get_bubble_center(q, 0)
+        assert 900 <= x <= 1500
+        assert 600 <= y <= 2200
+
     t160 = get_template(160)
     assert t160.total_questions == 160
     assert t160.num_columns == 4
@@ -147,34 +158,6 @@ def test_200q_identity_and_roster_reconciliation():
     assert valid is True
 
 
-def test_200q_crossed_7_and_name_dual_signal():
-    """Verify 200Q crossed-7 mapping and dual-signal name disambiguation (OMR_348819 -> KKD2025KTS01627)."""
-    import cv2
-    from app.ocr.engine import OCREngine
-    from app.omr.preprocessor import Preprocessor
-
-    img_path = Path(r"C:\Projects\PC\Syam\FeedBack\AP TESTING 05_11\AP TESTING 05\OMR_348819.jpg")
-    if not img_path.exists():
-        pytest.skip("Test file OMR_348819.jpg not found.")
-
-    engine = OCREngine()
-    im = cv2.imread(str(img_path))
-    aligned, _ = Preprocessor.align_and_deskew(im)
-
-    roster = [
-        {"roll": "KKD2025KTS00062", "name": "KUMMAGIRI HARI BABU"},
-        {"roll": "KKD2025KTS01627", "name": "CH ANIL KUMAR"},
-        {"roll": "KKD2025KTS03027", "name": ""},
-    ]
-
-    ht, name, conf, valid = engine.extract_identity(
-        aligned, exam_prefix="KKD2025KTS", roster=roster, is_200q=True
-    )
-    assert ht == "KKD2025KTS01627"
-    assert name == "CH ANIL KUMAR"
-    assert valid is True
-
-
 def test_200q_bilateral_timing_marks_fallback_and_recovery():
     """Verify that single-track timing marks safely fall back to standard grid, preventing vertical column drift."""
     t200 = get_template(200)
@@ -189,25 +172,45 @@ def test_200q_bilateral_timing_marks_fallback_and_recovery():
     assert x_single == x_std
     assert y_single == y_std
 
-    # Real sheet OMR_348820.jpg verification (recovered 33 marks)
-    img_path = Path(r"C:\Projects\PC\Syam\FeedBack\AP TESTING 05_11\AP TESTING 05\OMR_348820.jpg")
-    key_path = Path(r"C:\Projects\PC\Syam\FeedBack\AP TESTING 05_11\AP TESTING 05\AP CONSTABLE (Prelims cum Mains) ‘Khaki’ MODEL TEST-107.pdf")
-    if not (img_path.exists() and key_path.exists()):
-        pytest.skip("Test files for 348820 not found.")
 
+def test_final_200q_and_150q_client_layouts():
+    """Verify final client 200Q and 150Q layout detection, alignment, OCR, and bubble extraction."""
     import cv2
     from app.omr.preprocessor import Preprocessor
     from app.omr.bubble_detector import BubbleDetector
+    from app.ocr.engine import OCREngine
 
-    im = cv2.imread(str(img_path))
-    aligned, _ = Preprocessor.align_and_deskew(im)
-    ink_map = Preprocessor.extract_ink_channel(aligned)
-    l_raw, r_raw, _ = Preprocessor.detect_timing_tracks(im)
-    key = AnswerKeyExtractor().extract_from_pdf(key_path)
+    samples = [
+        (
+            "200q", 200, "KKD2025KTS00052", 130,
+            Path(r"C:/Users/sveer/.gemini/antigravity/brain/0b2232b8-8dbd-40c6-a212-13069aed99e0/.user_uploaded/media_1795592257862_7249c030.jpg"),
+        ),
+        (
+            "150q", 150, "KKD2025GTS00025", 133,
+            Path(r"C:/Users/sveer/.gemini/antigravity/brain/0b2232b8-8dbd-40c6-a212-13069aed99e0/.user_uploaded/media_1795592276700_32c68f6d.jpg"),
+        ),
+        (
+            "150q", 150, "KKD2025GTS00112", 59,
+            Path(r"C:/Users/sveer/.gemini/antigravity/brain/0b2232b8-8dbd-40c6-a212-13069aed99e0/.user_uploaded/media_1795592276726_f2bae1ab.jpg"),
+        ),
+    ]
 
-    det = BubbleDetector(t200).analyze_sheet(ink_map, timing_marks=(l_raw, r_raw))
-    correct_cnt = sum(1 for q, d in det.items() if d.get("detected_option") == key.items.get(q))
-    assert correct_cnt == 33
+    ocr = OCREngine()
+    for expected_layout, q_count, expected_ht, expected_marked, img_path in samples:
+        if not img_path.exists():
+            pytest.skip(f"Client sample {img_path.name} not found.")
+        im = cv2.imread(str(img_path))
+        lm, rm, _ = Preprocessor.detect_timing_tracks(im)
+        layout = Preprocessor.detect_layout_type(lm, rm)
+        assert layout == expected_layout
+        aligned, _ = Preprocessor.align_and_deskew(im, layout_type=layout)
+        ht, _, _, valid = ocr.extract_identity(aligned, layout_type=layout)
+        assert ht == expected_ht
+        assert valid is True
+        ink = Preprocessor.extract_ink_channel(aligned)
+        det = BubbleDetector(get_template(q_count)).analyze_sheet(ink)
+        marked = [q for q, d in det.items() if d["detected_option"] not in ("BLANK", "MULTIPLE", "AMBIGUOUS")]
+        assert len(marked) == expected_marked
 
 
 

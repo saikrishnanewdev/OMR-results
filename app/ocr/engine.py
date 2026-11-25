@@ -80,7 +80,9 @@ class OCREngine:
         cleaned[red_mask] = [255, 255, 255]
         return cleaned
 
-    def _extract_candidate_name(self, name_raw: np.ndarray, is_200q: bool = False) -> Tuple[str, float, np.ndarray]:
+    def _extract_candidate_name(
+        self, name_raw: np.ndarray, is_200q: bool = False, layout_type: Optional[str] = None
+    ) -> Tuple[str, float, np.ndarray]:
         """
         Extracts candidate name across candidate name boxes.
         Only called when Hall Ticket is missing or unreadable, or for dual-signal validation.
@@ -89,10 +91,15 @@ class OCREngine:
         clean_nm = self.remove_red_color(z_nm)
         gray_nm = cv2.cvtColor(clean_nm, cv2.COLOR_BGR2GRAY)
 
-        if is_200q:
+        eff_layout = layout_type or ("200q" if is_200q else "160q")
+        if eff_layout == "150q":
             num_boxes = 24
-            box_pitch_z = clean_nm.shape[1] / 24.0
-            x_start_z = 0.0
+            box_pitch_z = (1404.5 - 467.0) * 2.5 / 24.0
+            x_start_z = (467.0 - 460.0) * 2.5
+        elif eff_layout == "200q":
+            num_boxes = 22
+            box_pitch_z = (1301.5 - 440.5) * 2.5 / 22.0
+            x_start_z = (440.5 - 438.0) * 2.5
         else:
             num_boxes = 20
             box_pitch_z = 98.375
@@ -202,36 +209,34 @@ class OCREngine:
         exam_prefix: Optional[str] = None,
         roster: Optional[List[Dict[str, str]]] = None,
         return_crops: bool = False,
-        is_200q: Optional[bool] = None
+        is_200q: Optional[bool] = None,
+        layout_type: Optional[str] = None
     ):
         """
         Dynamically extracts Hall Ticket Number and Candidate Name from an aligned sheet image.
-        Supports both standard 160Q DSC layout and 200Q AP SI Mains layout.
+        Supports 150Q, standard 160Q, and final 200Q layouts.
         Uses 2.5x bicubic zooming followed by red color removal to erase grid lines before OCR.
-        
-        Args:
-            aligned_bgr: Sheet image aligned to reference canvas (1644, 2272).
-            exam_prefix: Optional exam identifier prefix configured for the examination.
-                         If None, extraction dynamically recognizes the characters directly from the sheet.
-            roster: Optional imported student registry list [{'roll': ..., 'name': ...}].
-                   If None, extraction is 100% dynamic without roster matching.
-            return_crops: If True, returns a 5-tuple (ht, name, conf, is_valid, crops_dict).
-            is_200q: Optional boolean indicating 200Q geometry. If None, auto-detected from timing tracks.
-                   
-        Returns:
-            Tuple of (hall_ticket_str, candidate_name_str, confidence_score, is_valid_pattern)
-            or 5-tuple with crops_dict if return_crops=True.
         """
-        # Auto-detect 200Q layout if not explicitly provided
-        if is_200q is None:
-            left_marks, right_marks, _ = Preprocessor.detect_timing_tracks(aligned_bgr)
-            is_200q = (len(left_marks) >= 53 or len(right_marks) >= 53)
+        # Resolve layout type ('150q', '160q', or '200q')
+        if layout_type is None:
+            if is_200q is True:
+                layout_type = "200q"
+            elif is_200q is False:
+                layout_type = "160q"
+            else:
+                left_marks, right_marks, _ = Preprocessor.detect_timing_tracks(aligned_bgr)
+                layout_type = Preprocessor.detect_layout_type(left_marks, right_marks)
+        is_200q = (layout_type == "200q")
 
         # 1. Coordinate regions on calibrated canvas (1644 x 2272)
-        if is_200q:
-            ht_raw = aligned_bgr[175:226, 515:1115]
-            name_raw = aligned_bgr[225:275, 515:1485]
-            roll_area = aligned_bgr[175:226, 880:1115]
+        if layout_type == "150q":
+            ht_raw = aligned_bgr[526:582, 460:1255]
+            name_raw = aligned_bgr[574:630, 460:1410]
+            roll_area = aligned_bgr[537:576, 858:1054]
+        elif layout_type == "200q":
+            ht_raw = aligned_bgr[200:255, 438:1146]
+            name_raw = aligned_bgr[250:308, 438:1306]
+            roll_area = aligned_bgr[211:249, 831:1027]
         else:
             ht_raw = aligned_bgr[208:266, 440:1145]
             name_raw = aligned_bgr[254:314, 442:1248]
@@ -252,7 +257,9 @@ class OCREngine:
         # CASE 1: Physical Blank in Hall Ticket (< 80 ink pixels in roll boxes and < 250 in full HT, or cleaned ink < 500)
         # Hall Ticket is definitely missing -> check candidate name as fallback
         if (roll_ink < 80 and ht_ink < 250) or cleaned_ht_ink < 500:
-            name_final, name_conf, pad_nm = self._extract_candidate_name(name_raw, is_200q=is_200q)
+            name_final, name_conf, pad_nm = self._extract_candidate_name(
+                name_raw, is_200q=is_200q, layout_type=layout_type
+            )
             final_ht = ""
             if roster:
                 r_ht, r_name = self._reconcile_with_roster("", name_final, "", roster, preferred_prefix=exam_prefix)
@@ -283,7 +290,9 @@ class OCREngine:
 
         # CASE 2: Left-aligned ink check: if roll_ink < 80 and raw_ht lacks candidate sequence, HT is missing
         if roll_ink < 80 and not re.search(r'[A-Za-z]{2,}\d{4,5}', raw_ht):
-            name_final, name_conf, pad_nm = self._extract_candidate_name(name_raw, is_200q=is_200q)
+            name_final, name_conf, pad_nm = self._extract_candidate_name(
+                name_raw, is_200q=is_200q, layout_type=layout_type
+            )
             final_ht = ""
             if roster:
                 r_ht, r_name = self._reconcile_with_roster("", name_final, "", roster, preferred_prefix=exam_prefix)
@@ -304,16 +313,19 @@ class OCREngine:
 
         # 4. Secondary Roll Strip Recognition (focused roll boxes)
         # Avoids prefix bleed and phantom borders, ensuring clean recognition of digits.
-        if is_200q:
-            roll_start_x = 912
-            roll_end_default = min(pad_ht.shape[1], 1354)
+        if layout_type == "150q":
+            roll_start_x = 1026
+            roll_end_default = min(pad_ht.shape[1], 1534)
+        elif layout_type == "200q":
+            roll_start_x = 1014
+            roll_end_default = min(pad_ht.shape[1], 1524)
         else:
             roll_start_x = 1147
             roll_end_default = min(pad_ht.shape[1], 1147 + 518)
 
         roll_part = pad_ht[:, roll_start_x:]
         gray_r = cv2.cvtColor(roll_part, cv2.COLOR_BGR2GRAY)
-        if not is_200q:
+        if layout_type == "160q":
             outside_band = gray_r[35:140, 518:]
             y_ink, x_ink = np.where(outside_band < 180)
             if len(x_ink) > 0 and np.sum(outside_band < 180) > 150:
@@ -322,7 +334,7 @@ class OCREngine:
             else:
                 end_x = roll_end_default
         else:
-            # 200Q Layout has 17 boxes total (10 prefix + 5 roll + 2 trailing empty). Ignore trailing empty boxes.
+            # 150Q (20 boxes) and 200Q (18 boxes) have trailing empty boxes after the 5 roll digits.
             end_x = roll_end_default
             
         roll_crop = pad_ht[:, roll_start_x:end_x]
@@ -387,9 +399,13 @@ class OCREngine:
         # 4b. Sliced per-box digit classification for ambiguous or short roll numbers
         if len(roll_num_str) < 5 or roll_num_str == "00000":
             box_digits = []
-            if is_200q:
-                box_w_ht = 1500.0 / 17.0  # 17 boxes total (10 prefix + 5 roll + 2 trailing empty)
-                x_start_ht = 0.0
+            if layout_type == "150q":
+                box_w_ht = 97.6
+                x_start_ht = 20.0
+                range_boxes = range(10, 15)
+            elif layout_type == "200q":
+                box_w_ht = 97.9
+                x_start_ht = 5.0
                 range_boxes = range(10, 15)
             else:
                 box_w_ht = 98.375
@@ -415,11 +431,12 @@ class OCREngine:
             # preserve the sheet's own prefix; otherwise use exam_prefix to correct OCR noise
             if strip_digits and len(disambiguated_ht) > len(strip_digits) + 3:
                 p_sheet = disambiguated_ht[:-len(strip_digits)]
-                if is_200q:
+                if is_200q or layout_type == "150q":
                     p_sheet = re.sub(r'R[5S]Y', 'RJY', p_sheet, flags=re.IGNORECASE)
-                    p_sheet = re.sub(r'KK[0-9]', 'KKD2', p_sheet, flags=re.IGNORECASE)
+                    p_sheet = re.sub(r'KK[0-9](?=202)', 'KKD', p_sheet, flags=re.IGNORECASE)
                     p_sheet = re.sub(r'^([A-Z])5([A-Z])', r'\g<1>S\g<2>', p_sheet)
-                    p_sheet = re.sub(r'K[7TF\+\=][358SsZz]', 'KTS', p_sheet, flags=re.IGNORECASE)
+                    p_sheet = re.sub(r'K[7TF\+\=1I][358SsZz]', 'KTS', p_sheet, flags=re.IGNORECASE)
+                    p_sheet = re.sub(r'[56G][7TF\+\=][358SsZz]$', 'GTS', p_sheet, flags=re.IGNORECASE)
 
                 p_exam = exam_prefix.strip()
                 dist_sheet = re.match(r'^[A-Z]+', p_sheet)
@@ -443,11 +460,12 @@ class OCREngine:
         else:
             if strip_digits:
                 prefix_part = disambiguated_ht[:-len(strip_digits)]
-                if is_200q:
+                if is_200q or layout_type == "150q":
                     prefix_part = re.sub(r'R[5S]Y', 'RJY', prefix_part, flags=re.IGNORECASE)
-                    prefix_part = re.sub(r'KK[0-9]', 'KKD2', prefix_part, flags=re.IGNORECASE)
+                    prefix_part = re.sub(r'KK[0-9](?=202)', 'KKD', prefix_part, flags=re.IGNORECASE)
                     prefix_part = re.sub(r'^([A-Z])5([A-Z])', r'\g<1>S\g<2>', prefix_part)
-                    prefix_part = re.sub(r'K[7TF\+\=][358SsZz]', 'KTS', prefix_part, flags=re.IGNORECASE)
+                    prefix_part = re.sub(r'K[7TF\+\=1I][358SsZz]', 'KTS', prefix_part, flags=re.IGNORECASE)
+                    prefix_part = re.sub(r'[56G][7TF\+\=][358SsZz]$', 'GTS', prefix_part, flags=re.IGNORECASE)
                 final_ht = f"{prefix_part}{roll_num_str}"
             else:
                 final_ht = disambiguated_ht
@@ -455,7 +473,9 @@ class OCREngine:
         # CASE 3: If Hall Ticket is missing (empty, all zeros, or lacks sequence)
         if not final_ht or roll_num_str == "00000" or not re.search(r'\d{3,5}$', final_ht):
             # Check candidate name ONLY because hallticket number is missing
-            name_final, name_conf, pad_nm = self._extract_candidate_name(name_raw, is_200q=is_200q)
+            name_final, name_conf, pad_nm = self._extract_candidate_name(
+                name_raw, is_200q=is_200q, layout_type=layout_type
+            )
             resolved_ht = ""
             if roster:
                 r_ht, r_name = self._reconcile_with_roster("", name_final, "", roster, preferred_prefix=exam_prefix)
@@ -476,7 +496,9 @@ class OCREngine:
 
         # CASE 4: Hall Ticket is present and valid!
         # Always extract candidate name to enable dual-signal validation and complete records
-        name_final, name_conf, pad_nm = self._extract_candidate_name(name_raw, is_200q=is_200q)
+        name_final, name_conf, pad_nm = self._extract_candidate_name(
+            name_raw, is_200q=is_200q, layout_type=layout_type
+        )
         is_valid = bool(self.HT_PATTERN.match(final_ht))
         
         # 8. Optional Roster Reconciliation (Dual-Signal: HT + Name Co-Verification)

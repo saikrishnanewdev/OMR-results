@@ -243,10 +243,12 @@ def detect_batch_prefix(image_files: List[Path], engine: OCREngine, sample_limit
             aligned, angle = Preprocessor.align_and_deskew(img)
 
             left_marks, right_marks, _ = Preprocessor.detect_timing_tracks(aligned)
-            is_200q = (len(left_marks) >= 53 or len(right_marks) >= 53)
+            layout_type = Preprocessor.detect_layout_type(left_marks, right_marks)
 
-            if is_200q:
-                ht_raw = aligned[175:222, 515:1115]
+            if layout_type == "150q":
+                ht_raw = aligned[526:582, 460:1255]
+            elif layout_type == "200q":
+                ht_raw = aligned[200:255, 438:1146]
             else:
                 ht_raw = aligned[218:260, 410:1075]
             z_ht = cv2.resize(ht_raw, None, fx=2.5, fy=2.5, interpolation=cv2.INTER_CUBIC)
@@ -275,12 +277,12 @@ def detect_batch_prefix(image_files: List[Path], engine: OCREngine, sample_limit
             if m:
                 p = m.group(1)
             elif len(clean_fixed) >= 14:
-                p = clean_fixed[:10 if is_200q else 11]
+                p = clean_fixed[:10 if layout_type in ("150q", "200q") else 11]
             else:
                 p = None
 
             if p:
-                if is_200q:
+                if layout_type in ("150q", "200q"):
                     p = re.sub(r'K[7T][358S]$', 'KTS', p)
                 prefixes.append(p)
         except Exception:
@@ -620,15 +622,13 @@ def process_folder(
 
     num_questions = len(answer_key.items) if has_evaluation else 0
     if not has_evaluation:
-        # Check first scan timing marks to see if it's 200Q or 160Q
+        # Check first scan timing marks to see if it's 150Q, 160Q, or 200Q
         try:
             sample_img = cv2.imread(str(image_files[0]))
             if sample_img is not None:
                 sm_l, sm_r, _ = Preprocessor.detect_timing_tracks(sample_img)
-                if len(sm_l) >= 53:
-                    num_questions = 200
-                else:
-                    num_questions = 160
+                det_layout = Preprocessor.detect_layout_type(sm_l, sm_r)
+                num_questions = 150 if det_layout == "150q" else (200 if det_layout == "200q" else 160)
             else:
                 num_questions = 160
         except Exception:
@@ -715,12 +715,14 @@ def process_folder(
 
             # 1. Timing track alignment & deskew
             left_marks, right_marks, angle = Preprocessor.detect_timing_tracks(img)
-            aligned, angle = Preprocessor.align_and_deskew(img)
-            is_200q = (len(left_marks) >= 53 or len(right_marks) >= 53)
+            layout_type = Preprocessor.detect_layout_type(
+                left_marks, right_marks, total_questions=num_questions if has_evaluation else None
+            )
+            aligned, angle = Preprocessor.align_and_deskew(img, layout_type=layout_type)
 
             # 2. Extract Student Identity (HT / Name)
             ht, name, conf, valid, crops = engine.extract_identity(
-                aligned, exam_prefix=active_prefix, roster=roster_records, return_crops=True, is_200q=is_200q
+                aligned, exam_prefix=active_prefix, roster=roster_records, return_crops=True, layout_type=layout_type
             )
 
             # Save cropped debug images

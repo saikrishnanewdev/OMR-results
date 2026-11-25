@@ -7,13 +7,17 @@ from app.config.constants import (
     COLUMN_BASE_X, OPTION_PITCH_X, ROW_BASE_Y, ROW_PITCH_Y,
     TOTAL_QUESTIONS_200, QUESTIONS_PER_COLUMN_200, NUM_COLUMNS_200,
     COLUMN_BASE_X_200, OPTION_PITCH_X_200, ROW_BASE_Y_200, ROW_PITCH_Y_200,
-    TIMING_MARK_EXPECTED_COUNT, TIMING_MARK_EXPECTED_COUNT_200,
+    TOTAL_QUESTIONS_150, QUESTIONS_PER_COLUMN_150, NUM_COLUMNS_150,
+    COLUMN_BASE_X_150, OPTION_PITCH_X_150, ROW_BASE_Y_150, ROW_PITCH_Y_150,
+    TIMING_MARK_EXPECTED_COUNT, TIMING_MARK_EXPECTED_COUNT_200, TIMING_MARK_EXPECTED_COUNT_150,
     BUBBLE_RADIUS, BUBBLE_CORE_RADIUS_RATIO,
     HT_FIELD_X_START, HT_FIELD_Y_START, HT_BOX_PITCH,
     HT_BOX_INNER_W, HT_BOX_INNER_H, HT_NUM_BOXES,
     NAME_FIELD_X_START, NAME_FIELD_X_END, NAME_FIELD_Y_START, NAME_FIELD_Y_END,
     HT_FIELD_X_START_200, HT_FIELD_X_END_200, HT_FIELD_Y_START_200, HT_FIELD_Y_END_200,
     NAME_FIELD_X_START_200, NAME_FIELD_X_END_200, NAME_FIELD_Y_START_200, NAME_FIELD_Y_END_200,
+    HT_FIELD_X_START_150, HT_FIELD_X_END_150, HT_FIELD_Y_START_150, HT_FIELD_Y_END_150,
+    NAME_FIELD_X_START_150, NAME_FIELD_X_END_150, NAME_FIELD_Y_START_150, NAME_FIELD_Y_END_150,
     OPTION_NAMES
 )
 
@@ -59,26 +63,8 @@ class OMRTemplate:
         base_x = self.column_base_x[col_idx]
         x = base_x + option_index * self.option_pitch_x
 
-        # If physical timing tracks are provided for 200Q, both left and right tracks
-        # are required for bilateral interpolation across the canvas. If only one track
-        # is available or has missing marks, single-sided projection introduces severe
-        # vertical tilt across columns; fall back to the calibrated standard grid instead.
-        if (
-            self.total_questions == 200
-            and timing_marks_left is not None
-            and timing_marks_right is not None
-            and len(timing_marks_left) >= 56
-            and len(timing_marks_right) >= 56
-        ):
-            ml = timing_marks_left[16 + row_idx]
-            mr = timing_marks_right[16 + row_idx]
-            yl = ml[1] + ml[3] / 2.0
-            yr = mr[1] + mr[3] / 2.0
-            weight = (base_x - 110.0) / (1578.0 - 110.0)
-            y = yl + weight * (yr - yl)
-            return x, y
-
-        # Standard grid geometry with column skew compensation
+        # Standard grid geometry with column skew compensation for 160Q;
+        # 150Q and 200Q are homography-warped directly onto the calibrated reference corners.
         if self.total_questions == 160:
             skew_y = 0.0042 * (base_x - 274.0)
         else:
@@ -90,12 +76,17 @@ class OMRTemplate:
     def get_hall_ticket_box(self, box_index: int = 0) -> Tuple[int, int, int, int]:
         """
         Returns (x, y, w, h) for a character box in the Hall Ticket field.
-        Supports both 160Q individual box indexing and 200Q full field bounds.
+        Supports 150Q, 200Q full field bounds, and 160Q individual box indexing.
         """
         if self.total_questions == 200:
             w = HT_FIELD_X_END_200 - HT_FIELD_X_START_200
             h = HT_FIELD_Y_END_200 - HT_FIELD_Y_START_200
             return HT_FIELD_X_START_200, HT_FIELD_Y_START_200, w, h
+
+        if self.total_questions == 150:
+            w = HT_FIELD_X_END_150 - HT_FIELD_X_START_150
+            h = HT_FIELD_Y_END_150 - HT_FIELD_Y_START_150
+            return HT_FIELD_X_START_150, HT_FIELD_Y_START_150, w, h
 
         if not (0 <= box_index < HT_NUM_BOXES):
             raise ValueError(f"Hall ticket box index out of range: {box_index}")
@@ -111,6 +102,11 @@ class OMRTemplate:
             w = NAME_FIELD_X_END_200 - NAME_FIELD_X_START_200
             h = NAME_FIELD_Y_END_200 - NAME_FIELD_Y_START_200
             return NAME_FIELD_X_START_200, NAME_FIELD_Y_START_200, w, h
+
+        if self.total_questions == 150:
+            w = NAME_FIELD_X_END_150 - NAME_FIELD_X_START_150
+            h = NAME_FIELD_Y_END_150 - NAME_FIELD_Y_START_150
+            return NAME_FIELD_X_START_150, NAME_FIELD_Y_START_150, w, h
 
         w = NAME_FIELD_X_END - NAME_FIELD_X_START
         h = NAME_FIELD_Y_END - NAME_FIELD_Y_START
@@ -131,7 +127,7 @@ template_160 = OMRTemplate(
     row_timing_start_idx=0
 )
 
-# Extended 200-Question Template (5 Columns x 40 Questions)
+# Extended 200-Question Final Template (5 Columns x 40 Questions)
 template_200 = OMRTemplate(
     name="OMR_200_EXTENDED_V1",
     total_questions=TOTAL_QUESTIONS_200,
@@ -145,6 +141,20 @@ template_200 = OMRTemplate(
     row_timing_start_idx=16
 )
 
+# 150-Question Final Template (3 Columns x 50 Questions)
+template_150 = OMRTemplate(
+    name="OMR_150_V1",
+    total_questions=TOTAL_QUESTIONS_150,
+    questions_per_column=QUESTIONS_PER_COLUMN_150,
+    num_columns=NUM_COLUMNS_150,
+    column_base_x=COLUMN_BASE_X_150,
+    option_pitch_x=OPTION_PITCH_X_150,
+    row_base_y=ROW_BASE_Y_150,
+    row_pitch_y=ROW_PITCH_Y_150,
+    timing_mark_expected_count=TIMING_MARK_EXPECTED_COUNT_150,
+    row_timing_start_idx=0
+)
+
 # Global default standard template
 standard_template = template_160
 
@@ -153,4 +163,6 @@ def get_template(total_questions: int = 160) -> OMRTemplate:
     """Returns appropriate template based on question count."""
     if total_questions >= 200:
         return template_200
+    if total_questions == 150:
+        return template_150
     return template_160

@@ -79,12 +79,18 @@ class EvaluationService:
             self.repo.save_processed_sheet(sheet)
             return sheet
 
-        aligned_bgr, skew_angle = Preprocessor.align_and_deskew(raw_bgr)
+        exam_total_q = exam.total_questions if (exam and exam.total_questions) else None
+        layout_type = Preprocessor.detect_layout_type(left_m, right_m, total_questions=exam_total_q)
+        aligned_bgr, skew_angle = Preprocessor.align_and_deskew(raw_bgr, layout_type=layout_type)
         ink_map = Preprocessor.extract_ink_channel(aligned_bgr)
-        is_200q = (len(left_m) >= 53 or len(right_m) >= 53) or (exam and exam.total_questions == 200)
 
-        # 2. Bubble detection (auto-select template matching exam total questions)
-        total_q = 200 if is_200q else (exam.total_questions if (exam and exam.total_questions) else 160)
+        # 2. Bubble detection (auto-select template matching layout / exam total questions)
+        if layout_type == "200q":
+            total_q = 200
+        elif layout_type == "150q":
+            total_q = 150
+        else:
+            total_q = exam_total_q or 160
         template = get_template(total_q)
         detector = BubbleDetector(template)
         detected_results = detector.analyze_sheet(ink_map, timing_marks=(left_m, right_m))
@@ -92,7 +98,7 @@ class EvaluationService:
         # 3. Student Identification (Hall Ticket and Candidate Name)
         prefix = exam.code.strip() if (exam and exam.code and exam.code.strip()) else None
         ht_text, name_text, ocr_conf, ht_valid = self.ocr.extract_identity(
-            aligned_bgr, exam_prefix=prefix, is_200q=is_200q
+            aligned_bgr, exam_prefix=prefix, layout_type=layout_type
         )
         ht_conf = ocr_conf
         name_conf = ocr_conf
