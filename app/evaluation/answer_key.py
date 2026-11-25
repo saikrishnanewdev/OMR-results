@@ -55,9 +55,9 @@ class AnswerKeyExtractor:
         if len(doc) == 0:
             raise ValueError(f"Empty PDF file: {pdf_path}")
 
-        # Check for direct text-based answer keys (e.g., 200Q or 160Q keys formatted as text)
+        # Check for direct text-based answer keys (e.g., 20Q, 150Q, 160Q, or 200Q keys formatted as text)
         text_items = self._extract_from_text(doc)
-        if len(text_items) >= 40:
+        if len(text_items) >= 15:
             doc.close()
             key_str = json.dumps({str(k): text_items[k] for k in sorted(text_items.keys())}, sort_keys=True)
             version_hash = hashlib.sha256(key_str.encode("utf-8")).hexdigest()
@@ -118,14 +118,18 @@ class AnswerKeyExtractor:
             blocks = page.get_text("blocks")
             for b in blocks:
                 lines = [l.strip() for l in b[4].split("\n") if l.strip()]
-                for i in range(0, len(lines) - 1, 2):
+                i = 0
+                while i < len(lines) - 1:
                     if lines[i].isdigit() and lines[i + 1] in ans_map:
                         q = int(lines[i])
                         if 1 <= q <= 300 and q not in items:
                             items[q] = ans_map[lines[i + 1]]
+                            i += 2
+                            continue
+                    i += 1
 
         # Strategy 2: Regex pattern matching across document text if strategy 1 yielded sparse results
-        if len(items) < 40:
+        if len(items) < 15:
             items = {}
             full_text = "\n".join(page.get_text() for page in doc)
             matches = re.findall(r"(?:^|\s)(\d{1,3})\s*[\.\:\-\)\t\s]\s*([A-Da-d1-4])(?:\s|$)", full_text)

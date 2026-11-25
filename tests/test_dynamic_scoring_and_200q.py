@@ -213,4 +213,85 @@ def test_final_200q_and_150q_client_layouts():
         assert len(marked) == expected_marked
 
 
+def test_20q_daily_test_layout_and_identity():
+    """Verify 20Q Daily Test landscape strip layout, B No / ID No / Name extraction, and 20 bubbles."""
+    import cv2
+    from app.omr.preprocessor import Preprocessor
+    from app.omr.bubble_detector import BubbleDetector
+    from app.ocr.engine import OCREngine
+
+    t20 = get_template(20)
+    assert t20.total_questions == 20
+    assert t20.num_columns == 4
+    assert t20.questions_per_column == 5
+
+    roster = [
+        {"b_no": "T9", "id_no": "011", "roll": "T9-011", "name": "LAKSHMAN"},
+        {"b_no": "T15", "id_no": "215", "roll": "T15-215", "name": "K HYMA"},
+    ]
+    samples = [
+        ("T9", "011", "LAKSHMAN", 20, Path(r"C:/Users/sveer/.gemini/antigravity/brain/0b2232b8-8dbd-40c6-a212-13069aed99e0/.user_uploaded/media_1795603356406_4213b596.jpg")),
+        ("T15", "215", "K HYMA", 13, Path(r"C:/Users/sveer/.gemini/antigravity/brain/0b2232b8-8dbd-40c6-a212-13069aed99e0/.user_uploaded/media_1795603356413_929b3ad0.jpg")),
+    ]
+    ocr = OCREngine()
+    for exp_b, exp_id, exp_name, exp_marked, img_path in samples:
+        if not img_path.exists():
+            pytest.skip(f"20Q sample {img_path.name} not found.")
+        im = cv2.imread(str(img_path))
+        lm, rm, _ = Preprocessor.detect_timing_tracks(im)
+        layout = Preprocessor.detect_layout_type(lm, rm, image_shape=im.shape)
+        assert layout == "20q"
+        aligned, _ = Preprocessor.align_and_deskew(im, layout_type="20q")
+        _, name, _, valid, crops = ocr.extract_identity(aligned, roster=roster, return_crops=True, layout_type="20q")
+        assert valid is True
+        assert crops["b_no"] == exp_b
+        assert crops["id_no"] == exp_id
+        assert name == exp_name
+        ink = Preprocessor.extract_ink_channel(aligned)
+        det = BubbleDetector(t20).analyze_sheet(ink)
+        marked = [q for q, d in det.items() if d["detected_option"] not in ("BLANK", "MULTIPLE", "AMBIGUOUS")]
+        assert len(marked) == exp_marked
+
+
+def test_50q_grand_test_layout_and_identity():
+    """Verify 50Q Grand Test layout, batch-style HT (T11-411/350/490), Name, and 50-question bubbles."""
+    import cv2
+    from app.omr.preprocessor import Preprocessor
+    from app.omr.bubble_detector import BubbleDetector
+    from app.ocr.engine import OCREngine
+
+    t50 = get_template(50)
+    assert t50.total_questions == 50
+    assert t50.num_columns == 4
+    assert t50.questions_per_column == 13
+
+    roster = [
+        {"roll": "T11-411", "name": "PRIYA"},
+        {"roll": "T11-490", "name": "SUPRIYA"},
+        {"roll": "T11-350", "name": "K VENKATARAMANA"},
+    ]
+    samples = [
+        ("T11-411", "PRIYA", 31, Path(r"C:/Users/sveer/.gemini/antigravity/brain/0b2232b8-8dbd-40c6-a212-13069aed99e0/.user_uploaded/media_1795605160015_96dd4e20.jpg")),
+        ("T11-350", "K VENKATARAMANA", 26, Path(r"C:/Users/sveer/.gemini/antigravity/brain/0b2232b8-8dbd-40c6-a212-13069aed99e0/.user_uploaded/media_1795605160016_30fb87c8.jpg")),
+        ("T11-490", "SUPRIYA", 28, Path(r"C:/Users/sveer/.gemini/antigravity/brain/0b2232b8-8dbd-40c6-a212-13069aed99e0/.user_uploaded/media_1795605160017_7cc97a3e.jpg")),
+    ]
+    ocr = OCREngine()
+    for exp_ht, exp_name, exp_marked, img_path in samples:
+        if not img_path.exists():
+            pytest.skip(f"50Q sample {img_path.name} not found.")
+        im = cv2.imread(str(img_path))
+        lm, rm, _ = Preprocessor.detect_timing_tracks(im)
+        layout = Preprocessor.detect_layout_type(lm, rm, image_shape=im.shape)
+        assert layout == "50q"
+        aligned, _ = Preprocessor.align_and_deskew(im, layout_type="50q")
+        ht, name, _, valid = ocr.extract_identity(aligned, roster=roster, layout_type="50q")
+        assert valid is True
+        assert ht == exp_ht
+        assert name == exp_name
+        ink = Preprocessor.extract_ink_channel(aligned)
+        det = BubbleDetector(t50).analyze_sheet(ink)
+        marked = [q for q, d in det.items() if d["detected_option"] not in ("BLANK", "MULTIPLE", "AMBIGUOUS")]
+        assert len(marked) == exp_marked
+
+
 

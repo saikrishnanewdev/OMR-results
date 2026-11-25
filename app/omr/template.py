@@ -9,7 +9,13 @@ from app.config.constants import (
     COLUMN_BASE_X_200, OPTION_PITCH_X_200, ROW_BASE_Y_200, ROW_PITCH_Y_200,
     TOTAL_QUESTIONS_150, QUESTIONS_PER_COLUMN_150, NUM_COLUMNS_150,
     COLUMN_BASE_X_150, OPTION_PITCH_X_150, ROW_BASE_Y_150, ROW_PITCH_Y_150,
-    TIMING_MARK_EXPECTED_COUNT, TIMING_MARK_EXPECTED_COUNT_200, TIMING_MARK_EXPECTED_COUNT_150,
+    TOTAL_QUESTIONS_20, QUESTIONS_PER_COLUMN_20, NUM_COLUMNS_20,
+    COLUMN_BASE_X_20, OPTION_PITCH_X_20, ROW_BASE_Y_20, ROW_PITCH_Y_20,
+    TOTAL_QUESTIONS_50, QUESTIONS_PER_COLUMN_50, NUM_COLUMNS_50,
+    COLUMN_BASE_X_50, OPTION_PITCH_X_50, ROW_BASE_Y_50, ROW_PITCH_Y_50,
+    REF_CANVAS_WIDTH_20, REF_CANVAS_HEIGHT_20,
+    TIMING_MARK_EXPECTED_COUNT, TIMING_MARK_EXPECTED_COUNT_200,
+    TIMING_MARK_EXPECTED_COUNT_150, TIMING_MARK_EXPECTED_COUNT_20, TIMING_MARK_EXPECTED_COUNT_50,
     BUBBLE_RADIUS, BUBBLE_CORE_RADIUS_RATIO,
     HT_FIELD_X_START, HT_FIELD_Y_START, HT_BOX_PITCH,
     HT_BOX_INNER_W, HT_BOX_INNER_H, HT_NUM_BOXES,
@@ -18,6 +24,8 @@ from app.config.constants import (
     NAME_FIELD_X_START_200, NAME_FIELD_X_END_200, NAME_FIELD_Y_START_200, NAME_FIELD_Y_END_200,
     HT_FIELD_X_START_150, HT_FIELD_X_END_150, HT_FIELD_Y_START_150, HT_FIELD_Y_END_150,
     NAME_FIELD_X_START_150, NAME_FIELD_X_END_150, NAME_FIELD_Y_START_150, NAME_FIELD_Y_END_150,
+    NAME_FIELD_X_START_20, NAME_FIELD_X_END_20, NAME_FIELD_Y_START_20, NAME_FIELD_Y_END_20,
+    BNO_FIELD_X_START_20, BNO_FIELD_X_END_20, BNO_FIELD_Y_START_20, BNO_FIELD_Y_END_20,
     OPTION_NAMES
 )
 
@@ -155,6 +163,36 @@ template_150 = OMRTemplate(
     row_timing_start_idx=0
 )
 
+# 20-Question Daily Test Template (4 Columns x 5 Questions, Landscape Strip)
+template_20 = OMRTemplate(
+    name="OMR_20_DAILY_V1",
+    canvas_w=REF_CANVAS_WIDTH_20,
+    canvas_h=REF_CANVAS_HEIGHT_20,
+    total_questions=TOTAL_QUESTIONS_20,
+    questions_per_column=QUESTIONS_PER_COLUMN_20,
+    num_columns=NUM_COLUMNS_20,
+    column_base_x=COLUMN_BASE_X_20,
+    option_pitch_x=OPTION_PITCH_X_20,
+    row_base_y=ROW_BASE_Y_20,
+    row_pitch_y=ROW_PITCH_Y_20,
+    timing_mark_expected_count=TIMING_MARK_EXPECTED_COUNT_20,
+    row_timing_start_idx=0
+)
+
+# 50-Question Grand Test Template (4 Columns x 13 Rows, Q1..50)
+template_50 = OMRTemplate(
+    name="OMR_50_GRAND_V1",
+    total_questions=TOTAL_QUESTIONS_50,
+    questions_per_column=QUESTIONS_PER_COLUMN_50,
+    num_columns=NUM_COLUMNS_50,
+    column_base_x=COLUMN_BASE_X_50,
+    option_pitch_x=OPTION_PITCH_X_50,
+    row_base_y=ROW_BASE_Y_50,
+    row_pitch_y=ROW_PITCH_Y_50,
+    timing_mark_expected_count=TIMING_MARK_EXPECTED_COUNT_50,
+    row_timing_start_idx=0
+)
+
 # Global default standard template
 standard_template = template_160
 
@@ -165,4 +203,8 @@ def get_template(total_questions: int = 160) -> OMRTemplate:
         return template_200
     if total_questions == 150:
         return template_150
+    if 41 <= total_questions <= 60:
+        return template_50
+    if 0 < total_questions <= 40:
+        return template_20
     return template_160

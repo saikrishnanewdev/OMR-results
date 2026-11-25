@@ -160,3 +160,22 @@ def test_b_mallikarjuna_multi_token_truncation_reconciliation():
     assert r_ht2 == "KNL2025SGTS00121"
     assert r_name2 == "B MALLIKARJUNA"
 
+
+def test_near_digit_mismatch_blocked_when_name_disagrees():
+    """Ensure a 4/5 digit near-match cannot hijack a clean roll when candidate name disagrees."""
+    engine = OCREngine()
+    roster = [
+        {"roll": "KKD2025KTS00912", "name": "VEMULA MADHAVI"},
+        {"roll": "KKD2025GTS00025", "name": "M SARIKA"},
+    ]
+    r_ht, r_name = engine._reconcile_with_roster(
+        candidate_ht="KKD2025GTS00112",
+        candidate_name="K AADHVIK",
+        raw_ht="KKD2025GTS00112",
+        roster=roster,
+        secondary_roll="00112",
+        preferred_prefix="KKD2025GTS",
+    )
+    assert r_ht is None
+    assert r_name is None
+

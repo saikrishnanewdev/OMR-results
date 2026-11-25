@@ -174,28 +174,45 @@ def load_roster(path: Path) -> List[Dict[str, str]]:
     # 2. Try standard Pandas read_excel / read_csv
     try:
         if path.suffix.lower() == '.csv':
-            df = pd.read_csv(path)
+            df = pd.read_csv(path, dtype=str)
         else:
             try:
-                df = pd.read_excel(path)
+                df = pd.read_excel(path, dtype=str)
             except Exception:
-                df = pd.read_excel(path, engine='openpyxl')
+                df = pd.read_excel(path, engine='openpyxl', dtype=str)
 
-        # Detect roll and name columns
+        # Detect roll, B No, ID No, and name columns
         roll_col = None
+        b_no_col = None
+        id_no_col = None
         name_col = None
         for col in df.columns:
-            c_l = str(col).lower()
-            if not roll_col and any(k in c_l for k in ('roll', 'hall', 'ht', 'seat', 'ticket', 'reg')):
+            c_l = str(col).lower().strip()
+            if not b_no_col and c_l in ('b no', 'b_no', 'bno', 'batch no', 'batch'):
+                b_no_col = col
+            elif not id_no_col and c_l in ('id no', 'id_no', 'idno', 'id'):
+                id_no_col = col
+            elif not roll_col and any(k in c_l for k in ('roll', 'hall', 'ht', 'seat', 'ticket', 'reg')):
                 roll_col = col
             if not name_col and any(k in c_l for k in ('name', 'candidate', 'student')):
                 name_col = col
 
         for _, row in df.iterrows():
+            b_val = str(row[b_no_col]).strip() if b_no_col and pd.notna(row[b_no_col]) else ""
+            id_val = str(row[id_no_col]).strip() if id_no_col and pd.notna(row[id_no_col]) else ""
             r_val = str(row[roll_col]).strip() if roll_col and pd.notna(row[roll_col]) else ""
             n_val = str(row[name_col]).strip() if name_col and pd.notna(row[name_col]) else ""
-            if r_val or n_val:
-                records.append({'roll': r_val, 'name': n_val})
+            if b_val.lower() == "nan":
+                b_val = ""
+            if id_val.lower() == "nan":
+                id_val = ""
+            if r_val.lower() == "nan":
+                r_val = ""
+            if n_val.lower() == "nan":
+                n_val = ""
+            if b_val or id_val or r_val or n_val:
+                rec_roll = f"{b_val}-{id_val}" if (b_val and id_val) else (r_val or id_val or b_val)
+                records.append({'roll': rec_roll, 'b_no': b_val, 'id_no': id_val, 'name': n_val})
         if records:
             return records
     except Exception as e:
@@ -243,9 +260,13 @@ def detect_batch_prefix(image_files: List[Path], engine: OCREngine, sample_limit
             aligned, angle = Preprocessor.align_and_deskew(img)
 
             left_marks, right_marks, _ = Preprocessor.detect_timing_tracks(aligned)
-            layout_type = Preprocessor.detect_layout_type(left_marks, right_marks)
+            layout_type = Preprocessor.detect_layout_type(
+                left_marks, right_marks, image_shape=aligned.shape
+            )
 
-            if layout_type == "150q":
+            if layout_type in ("20q", "50q"):
+                continue
+            elif layout_type == "150q":
                 ht_raw = aligned[526:582, 460:1255]
             elif layout_type == "200q":
                 ht_raw = aligned[200:255, 438:1146]
@@ -383,34 +404,65 @@ def export_results_to_excel(
     has_evaluation: bool = True
 ) -> Path:
     """Exports structured batch results to a formatted Excel workbook with file lock safety."""
+    is_20q_batch = any(r.get("B No") or r.get("ID No") for r in results)
+
     if has_evaluation:
-        col_order = [
-            "Rank",
-            "File Name",
-            "Hall Ticket / Name",
-            "Identification Type",
-            "Total Marks",
-            "Correct",
-            "Correct Marks",
-            "Wrong",
-            "Wrong Marks",
-            "Unattempted",
-            "Unattempted Marks",
-            "Confidence %",
-            "Status"
-        ]
+        if is_20q_batch:
+            col_order = [
+                "Rank",
+                "File Name",
+                "B No",
+                "ID No",
+                "Candidate Name",
+                "Total Marks",
+                "Correct",
+                "Correct Marks",
+                "Wrong",
+                "Wrong Marks",
+                "Unattempted",
+                "Unattempted Marks",
+                "Confidence %",
+                "Status"
+            ]
+        else:
+            col_order = [
+                "Rank",
+                "File Name",
+                "Hall Ticket / Name",
+                "Identification Type",
+                "Total Marks",
+                "Correct",
+                "Correct Marks",
+                "Wrong",
+                "Wrong Marks",
+                "Unattempted",
+                "Unattempted Marks",
+                "Confidence %",
+                "Status"
+            ]
         sheet_title = "OMR Evaluation & Ranks"
     else:
         for idx, r in enumerate(results, 1):
             r["S.No"] = idx
-        col_order = [
-            "S.No",
-            "File Name",
-            "Hall Ticket / Name",
-            "Identification Type",
-            "Confidence %",
-            "Status"
-        ]
+        if is_20q_batch:
+            col_order = [
+                "S.No",
+                "File Name",
+                "B No",
+                "ID No",
+                "Candidate Name",
+                "Confidence %",
+                "Status"
+            ]
+        else:
+            col_order = [
+                "S.No",
+                "File Name",
+                "Hall Ticket / Name",
+                "Identification Type",
+                "Confidence %",
+                "Status"
+            ]
         sheet_title = "Student Identities"
 
     # Filter out internal private attributes like _detected_results, _answer_key
@@ -559,22 +611,32 @@ def process_folder(
         from difflib import SequenceMatcher
         roster_matches_batch = True
         if roster_pref and batch_scan_pref:
-            sim = SequenceMatcher(None, roster_pref.upper()[:4], batch_scan_pref.upper()[:4]).ratio()
-            if sim < 0.50 and not roster_pref.upper().startswith(batch_scan_pref.upper()[:3]) and not batch_scan_pref.upper().startswith(roster_pref.upper()[:3]):
+            rp_u = roster_pref.upper()
+            bp_u = batch_scan_pref.upper()
+            full_sim = SequenceMatcher(None, rp_u, bp_u).ratio()
+            dist_sim = SequenceMatcher(None, rp_u[:4], bp_u[:4]).ratio()
+            # Check if district differs OR exam-code suffix differs (e.g. KKD2025KTS vs KKD2025GTS)
+            has_diff_exam_suffix = (
+                len(rp_u) >= 8 and len(bp_u) >= 8
+                and rp_u[-3:].isalpha() and bp_u[-3:].isalpha()
+                and rp_u[-3:] != bp_u[-3:]
+            )
+            if (dist_sim < 0.50 and not rp_u.startswith(bp_u[:3]) and not bp_u.startswith(rp_u[:3])) or (full_sim < 0.85 and has_diff_exam_suffix):
                 roster_matches_batch = False
 
         if roster_pref and roster_matches_batch:
             active_prefix = roster_pref
             prefix_source = "Inferred from Student Roster"
         elif not roster_matches_batch and batch_scan_pref:
-            # Check if roster contains candidate records matching the scanned batch (e.g. KKD2025KTS / RJY2025KTS at the bottom of the roster)
+            # Check if roster contains candidate records matching the scanned batch (e.g. KKD2025GTS in mixed roster)
             batch_dist = batch_scan_pref.upper()[:3] if batch_scan_pref else ""
             batch_tail = batch_scan_pref.upper()[-3:] if (batch_scan_pref and len(batch_scan_pref) >= 10) else ""
+            bp_u = batch_scan_pref.upper()
             filtered_recs = [
                 r for r in roster_records
                 if (r.get("roll") and (
-                    batch_dist in str(r.get("roll")).upper()
-                    or (batch_tail and batch_tail in str(r.get("roll")).upper())
+                    bp_u in str(r.get("roll")).upper()
+                    or (batch_dist and batch_tail and batch_dist in str(r.get("roll")).upper() and batch_tail in str(r.get("roll")).upper())
                 )) or (not r.get("roll") and r.get("name"))
             ]
             if filtered_recs:
@@ -627,8 +689,19 @@ def process_folder(
             sample_img = cv2.imread(str(image_files[0]))
             if sample_img is not None:
                 sm_l, sm_r, _ = Preprocessor.detect_timing_tracks(sample_img)
-                det_layout = Preprocessor.detect_layout_type(sm_l, sm_r)
-                num_questions = 150 if det_layout == "150q" else (200 if det_layout == "200q" else 160)
+                det_layout = Preprocessor.detect_layout_type(
+                    sm_l, sm_r, image_shape=sample_img.shape
+                )
+                if det_layout == "20q":
+                    num_questions = 20
+                elif det_layout == "50q":
+                    num_questions = 50
+                elif det_layout == "150q":
+                    num_questions = 150
+                elif det_layout == "200q":
+                    num_questions = 200
+                else:
+                    num_questions = 160
             else:
                 num_questions = 160
         except Exception:
@@ -716,7 +789,9 @@ def process_folder(
             # 1. Timing track alignment & deskew
             left_marks, right_marks, angle = Preprocessor.detect_timing_tracks(img)
             layout_type = Preprocessor.detect_layout_type(
-                left_marks, right_marks, total_questions=num_questions if has_evaluation else None
+                left_marks, right_marks,
+                total_questions=num_questions if has_evaluation else None,
+                image_shape=img.shape
             )
             aligned, angle = Preprocessor.align_and_deskew(img, layout_type=layout_type)
 
@@ -803,6 +878,8 @@ def process_folder(
             record = {
                 "File Name": fpath.name,
                 "Hall Ticket / Name": identity_val,
+                "B No": crops.get("b_no", ""),
+                "ID No": crops.get("id_no", ""),
                 "Candidate Name": name if name else "",
                 "_detected_name": name if name else "",
                 "Identification Type": id_type,

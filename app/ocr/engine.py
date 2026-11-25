@@ -92,7 +92,15 @@ class OCREngine:
         gray_nm = cv2.cvtColor(clean_nm, cv2.COLOR_BGR2GRAY)
 
         eff_layout = layout_type or ("200q" if is_200q else "160q")
-        if eff_layout == "150q":
+        if eff_layout == "20q":
+            num_boxes = 20
+            box_pitch_z = (1245.0 - 450.0) * 2.5 / 20.0
+            x_start_z = (450.0 - 445.0) * 2.5
+        elif eff_layout == "50q":
+            num_boxes = 20
+            box_pitch_z = (1446.0 - 602.0) * 2.5 / 20.0
+            x_start_z = (602.0 - 580.0) * 2.5
+        elif eff_layout == "150q":
             num_boxes = 24
             box_pitch_z = (1404.5 - 467.0) * 2.5 / 24.0
             x_start_z = (467.0 - 460.0) * 2.5
@@ -225,8 +233,19 @@ class OCREngine:
                 layout_type = "160q"
             else:
                 left_marks, right_marks, _ = Preprocessor.detect_timing_tracks(aligned_bgr)
-                layout_type = Preprocessor.detect_layout_type(left_marks, right_marks)
+                layout_type = Preprocessor.detect_layout_type(
+                    left_marks, right_marks, image_shape=aligned_bgr.shape
+                )
         is_200q = (layout_type == "200q")
+
+        if layout_type == "20q":
+            return self._extract_20q_identity(
+                aligned_bgr, roster=roster, return_crops=return_crops
+            )
+        if layout_type == "50q":
+            return self._extract_50q_identity(
+                aligned_bgr, roster=roster, return_crops=return_crops
+            )
 
         # 1. Coordinate regions on calibrated canvas (1644 x 2272)
         if layout_type == "150q":
@@ -752,6 +771,9 @@ class OCREngine:
                     total_score = 0.45 * ht_score + 0.55 * name_score
                 elif ht_score >= 0.85 and name_score >= 0.70:
                     total_score = max(0.98, 0.55 * ht_score + 0.45 * name_score)
+                elif ht_score < 0.98 and name_score < 0.65:
+                    # Non-exact roll digits AND disagreeing candidate name -> block false roll hijack!
+                    total_score = 0.30 * ht_score + 0.50 * name_score
                 else:
                     total_score = 0.60 * ht_score + 0.40 * name_score
             elif has_cand_ht and r_roll:
@@ -773,6 +795,210 @@ class OCREngine:
         if best_match and best_score >= 0.65:
             return best_match.get("roll"), best_match.get("name")
         return None, None
+
+    def _extract_20q_identity(
+        self,
+        aligned_bgr: np.ndarray,
+        roster: Optional[List[Dict[str, str]]] = None,
+        return_crops: bool = False
+    ):
+        """
+        Extracts B No., ID No., and Candidate Name from the 20Q Daily Test landscape sheet.
+        Returns standard 4-tuple (or 5-tuple with crops dict including 'b_no' and 'id_no').
+        """
+        name_raw = aligned_bgr[183:240, 445:1250]
+        bno_raw = aligned_bgr[192:232, 1295:1368]
+        idno_raw = aligned_bgr[192:232, 1372:1483]
+
+        name_final, name_conf, pad_nm = self._extract_candidate_name(name_raw, layout_type="20q")
+
+        def _ocr_box(raw_crop: np.ndarray) -> Tuple[str, float, np.ndarray]:
+            z = cv2.resize(raw_crop, None, fx=2.5, fy=2.5, interpolation=cv2.INTER_CUBIC)
+            cl = self.remove_red_color(z)
+            pad = cv2.copyMakeBorder(cl, 15, 15, 25, 25, cv2.BORDER_CONSTANT, value=[255, 255, 255])
+            gray = cv2.cvtColor(cl, cv2.COLOR_BGR2GRAY)
+            if int(np.sum(gray < 170)) < 50:
+                return "", 0.0, pad
+            hh, ww = pad.shape[:2]
+            scaled = cv2.resize(pad, (max(1, int(ww * 48.0 / hh)), 48), interpolation=cv2.INTER_AREA)
+            preds, _ = self.ocr.text_recognizer([scaled])
+            if preds:
+                return preds[0][0], float(preds[0][1]), pad
+            return "", 0.0, pad
+
+        raw_bno, c_bno, pad_bno = _ocr_box(bno_raw)
+        raw_idno, c_idno, pad_idno = _ocr_box(idno_raw)
+
+        # Normalize B No. (e.g. T9, T15 — handle leading '7'/'1' confusion for 'T' and border ghost 'L'/'I')
+        b_clean = re.sub(r'[^A-Za-z0-9]', '', unicodedata.normalize('NFKC', raw_bno)).upper()
+        b_clean = re.sub(r'^[IL1\|]+(T\d+)', r'\1', b_clean)
+        if re.match(r'^[71]\d{1,2}$', b_clean):
+            b_clean = 'T' + b_clean[1:]
+
+        # Normalize ID No. (3 digits, e.g. 011, 215)
+        id_norm = unicodedata.normalize('NFKC', raw_idno).replace('+', '7').replace('=', '7')
+        id_digits = "".join(self.CHAR_TO_DIGIT.get(ch, ch if ch.isdigit() else '') for ch in id_norm)
+        id_digits = re.sub(r'\D', '', id_digits)
+        if id_digits and len(id_digits) <= 3:
+            id_digits = id_digits.zfill(3)
+
+        # Reconcile against 20Q roster if available
+        if roster:
+            from difflib import SequenceMatcher
+            cand_key = f"{b_clean}-{id_digits}" if (b_clean and id_digits) else (id_digits or b_clean)
+            best_rec = None
+            best_sc = 0.0
+            for rec in roster:
+                r_bno = str(rec.get("b_no", "")).strip().upper()
+                r_idno = str(rec.get("id_no", "")).strip().upper()
+                if r_idno.isdigit() and len(r_idno) <= 3:
+                    r_idno = r_idno.zfill(3)
+                r_name = str(rec.get("name", "")).strip().upper()
+                if not (r_bno or r_idno or r_name):
+                    continue
+                n_sim = SequenceMatcher(None, name_final.upper(), r_name).ratio() if (name_final and r_name) else 0.0
+                if r_bno and r_idno:
+                    b_match = (b_clean == r_bno)
+                    i_match = (id_digits == r_idno)
+                    sc = (0.45 if b_match else 0.0) + (0.45 if i_match else 0.0) + 0.30 * n_sim
+                    if n_sim >= 0.85 and (b_match or not id_digits or len(id_digits) <= 4):
+                        sc = max(sc, n_sim * 0.90)
+                elif r_name and name_final:
+                    sc = n_sim * 0.90
+                else:
+                    sc = 0.0
+                if sc > best_sc:
+                    best_sc = sc
+                    best_rec = (r_bno, r_idno, r_name)
+            if best_rec and best_sc >= 0.70:
+                if best_rec[0]:
+                    b_clean = best_rec[0]
+                if best_rec[1]:
+                    id_digits = best_rec[1]
+                if best_rec[2]:
+                    name_final = best_rec[2]
+
+        combined_id = f"{b_clean}-{id_digits}" if (b_clean and id_digits) else (id_digits or b_clean)
+        confs = [c for c in (c_bno, c_idno, name_conf) if c > 0.05]
+        avg_conf = sum(confs) / len(confs) if confs else 0.0
+        is_valid = bool(b_clean or id_digits or name_final)
+
+        if return_crops:
+            ht_combined_vis = np.hstack([pad_bno, pad_idno])
+            crops = {
+                "ht_processed": ht_combined_vis,
+                "name_processed": pad_nm,
+                "ht_raw": np.hstack([bno_raw, idno_raw]),
+                "name_raw": name_raw,
+                "ht_missing_on_sheet": not bool(b_clean or id_digits),
+                "b_no": b_clean,
+                "id_no": id_digits,
+            }
+            return combined_id, name_final, avg_conf, is_valid, crops
+        return combined_id, name_final, avg_conf, is_valid
+
+    def _extract_50q_identity(
+        self,
+        aligned_bgr: np.ndarray,
+        roster: Optional[List[Dict[str, str]]] = None,
+        return_crops: bool = False
+    ):
+        """
+        Extracts batch-style Hall Ticket (e.g. T11-411, T11-350, T11-490) and
+        Candidate Name from the 50Q Grand Test sheet.
+        """
+        ht_raw = aligned_bgr[225:275, 580:1245]
+        name_raw = aligned_bgr[285:336, 580:1455]
+
+        name_final, name_conf, pad_nm = self._extract_candidate_name(name_raw, layout_type="50q")
+
+        z_ht = cv2.resize(ht_raw, None, fx=2.5, fy=2.5, interpolation=cv2.INTER_CUBIC)
+        cl_ht = self.remove_red_color(z_ht)
+        gray_ht = cv2.cvtColor(cl_ht, cv2.COLOR_BGR2GRAY)
+        # Trim trailing empty boxes so box borders don't create ghost characters
+        ht_pitch_z = 105.5
+        ht_x0_z = 55.0
+        last_active_x = cl_ht.shape[1]
+        for b in range(14, -1, -1):
+            bx1 = int(round(ht_x0_z + b * ht_pitch_z + 8))
+            bx2 = min(cl_ht.shape[1], int(round(ht_x0_z + (b + 1) * ht_pitch_z - 8)))
+            if bx2 > bx1 and int(np.sum(gray_ht[10:-10, bx1:bx2] < 180)) >= 120:
+                last_active_x = min(cl_ht.shape[1], bx2 + 25)
+                break
+        cl_ht_trimmed = cl_ht[:, :last_active_x]
+        pad_ht = cv2.copyMakeBorder(cl_ht_trimmed, 15, 15, 30, 30, cv2.BORDER_CONSTANT, value=[255, 255, 255])
+
+        raw_ht = ""
+        c_ht = 0.0
+        if int(np.sum(gray_ht < 170)) >= 80:
+            hh, ww = pad_ht.shape[:2]
+            scaled_h = cv2.resize(pad_ht, (max(1, int(ww * 48.0 / hh)), 48), interpolation=cv2.INTER_AREA)
+            preds_ht, _ = self.ocr.text_recognizer([scaled_h])
+            if preds_ht:
+                raw_ht = preds_ht[0][0]
+                c_ht = float(preds_ht[0][1])
+
+        norm_ht = unicodedata.normalize('NFKC', raw_ht).upper().strip()
+        clean_alnum = re.sub(r'[^A-Z0-9]', '', norm_ht)
+        # Extract trailing 3-digit ID (e.g. 411, 350, 490)
+        m_id = re.search(r'(\d{3,4})$', clean_alnum)
+        if not m_id:
+            # Map letter ambiguities at the tail (e.g. 35O -> 350, 49O -> 490)
+            tail_mapped = "".join(self.CHAR_TO_DIGIT.get(ch, ch) for ch in clean_alnum[-4:])
+            m_id = re.search(r'(\d{3})$', tail_mapped)
+        tail_id = m_id.group(1)[-3:] if m_id else ""
+
+        # Clean batch prefix (e.g. T+411 -> T11-411, T11-350 -> T11-350)
+        m_batch = re.search(r'([A-Z]\d{1,2})', re.sub(r'[^A-Z0-9]', '', norm_ht))
+        batch_code = m_batch.group(1) if m_batch else ""
+        ht_clean = f"{batch_code}-{tail_id}" if (batch_code and tail_id) else re.sub(r'[^A-Z0-9\-]', '', norm_ht)
+
+        if roster:
+            from difflib import SequenceMatcher
+            best_rec = None
+            best_sc = 0.0
+            for rec in roster:
+                r_roll = str(rec.get("roll", "")).strip().upper()
+                r_name = str(rec.get("name", "")).strip().upper()
+                if not (r_roll or r_name):
+                    continue
+                r_tail_m = re.search(r'(\d{3,4})$', re.sub(r'[^A-Z0-9]', '', r_roll))
+                r_tail = r_tail_m.group(1)[-3:] if r_tail_m else ""
+                n_sim = SequenceMatcher(None, name_final.upper(), r_name).ratio() if (name_final and r_name) else 0.0
+                d_match = bool(tail_id and r_tail and tail_id == r_tail)
+                d_sim = SequenceMatcher(None, tail_id, r_tail).ratio() if (tail_id and r_tail) else 0.0
+                init_bonus = 0.08 if (name_final and r_name and name_final[0] == r_name[0]) else 0.0
+                if d_match and n_sim >= 0.45:
+                    sc = 0.70 + 0.30 * n_sim
+                elif d_match and not name_final:
+                    sc = 0.80
+                elif d_sim >= 0.65 and n_sim >= 0.50:
+                    sc = 0.45 * d_sim + 0.55 * n_sim + init_bonus
+                elif n_sim >= 0.75:
+                    sc = n_sim * 0.90
+                else:
+                    sc = 0.0
+                if sc > best_sc:
+                    best_sc = sc
+                    best_rec = (r_roll, r_name)
+            if best_rec and best_sc >= 0.65:
+                if best_rec[0]:
+                    ht_clean = best_rec[0]
+                if best_rec[1]:
+                    name_final = best_rec[1]
+
+        conf = max(c_ht, name_conf)
+        is_valid = bool(ht_clean or name_final)
+        if return_crops:
+            crops = {
+                "ht_processed": pad_ht,
+                "name_processed": pad_nm,
+                "ht_raw": ht_raw,
+                "name_raw": name_raw,
+                "ht_missing_on_sheet": not bool(ht_clean),
+            }
+            return ht_clean, name_final, conf, is_valid, crops
+        return ht_clean, name_final, conf, is_valid
 
     def recognize_hall_ticket(self, image_bgr: np.ndarray, exam_prefix: Optional[str] = None) -> Tuple[str, float, bool]:
         """Recognizes student Hall Ticket Number from character field."""

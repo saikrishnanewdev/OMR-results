@@ -55,7 +55,9 @@ class EvaluationService:
 
         # Check if file is a valid OMR answer sheet (must have timing tracks)
         left_m, right_m, _ = Preprocessor.detect_timing_tracks(raw_bgr)
-        if len(left_m) < 15 or len(right_m) < 15:
+        rh, rw = raw_bgr.shape[:2]
+        min_tracks = 6 if (rw / max(rh, 1)) > 1.8 else 15
+        if len(left_m) < min_tracks or len(right_m) < min_tracks:
             sheet = ProcessedSheet(
                 id=existing.id if existing else None,
                 exam_id=exam.id,
@@ -80,12 +82,18 @@ class EvaluationService:
             return sheet
 
         exam_total_q = exam.total_questions if (exam and exam.total_questions) else None
-        layout_type = Preprocessor.detect_layout_type(left_m, right_m, total_questions=exam_total_q)
+        layout_type = Preprocessor.detect_layout_type(
+            left_m, right_m, total_questions=exam_total_q, image_shape=raw_bgr.shape
+        )
         aligned_bgr, skew_angle = Preprocessor.align_and_deskew(raw_bgr, layout_type=layout_type)
         ink_map = Preprocessor.extract_ink_channel(aligned_bgr)
 
         # 2. Bubble detection (auto-select template matching layout / exam total questions)
-        if layout_type == "200q":
+        if layout_type == "20q":
+            total_q = 20
+        elif layout_type == "50q":
+            total_q = 50
+        elif layout_type == "200q":
             total_q = 200
         elif layout_type == "150q":
             total_q = 150
