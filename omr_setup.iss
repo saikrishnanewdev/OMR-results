@@ -15,9 +15,9 @@ DefaultDirName={autopf}\OMREvaluationSystem
 DefaultGroupName={#MyAppName}
 AllowNoIcons=yes
 LicenseFile=
-OutputDir=c:\Projects\PC\Syam\installer_output
+OutputDir=installer_output
 OutputBaseFilename=OMREvaluationSystem_Setup
-SetupIconFile=c:\Projects\PC\Syam\Application\resources\app_icon.ico
+SetupIconFile=resources\app_icon.ico
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
@@ -35,12 +35,12 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 
 [Files]
 ; Main application binaries and libraries
-Source: "c:\Projects\PC\Syam\Application\dist\OMREvaluationSystem\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "dist\OMREvaluationSystem\*"; DestDir: "{app}"; Excludes: "*.db-shm,*.db-wal"; Flags: ignoreversion recursesubdirs createallsubdirs
 ; Application icon
-Source: "c:\Projects\PC\Syam\Application\resources\app_icon.ico"; DestDir: "{app}\resources"; Flags: ignoreversion
-Source: "c:\Projects\PC\Syam\Application\resources\app_icon.png"; DestDir: "{app}\resources"; Flags: ignoreversion
-; License key generation utility
-Source: "c:\Projects\PC\Syam\generate_key.py"; DestDir: "{app}"; Flags: ignoreversion
+Source: "resources\app_icon.ico"; DestDir: "{app}\resources"; Flags: ignoreversion
+Source: "resources\app_icon.png"; DestDir: "{app}\resources"; Flags: ignoreversion
+; License key generation utility (optional)
+Source: "c:\Projects\PC\Syam\generate_key.py"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
 
 [Icons]
 Name: "{autoprograms}\{#MyAppName}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; WorkingDir: "{app}"; IconFilename: "{app}\resources\app_icon.ico"
