@@ -23,7 +23,8 @@ SolidCompression=yes
 WizardStyle=modern
 ArchitecturesInstallIn64BitMode=x64compatible
 PrivilegesRequired=admin
-PrivilegesRequiredOverridesAllowed=dialog commandline
+CloseApplications=yes
+CloseApplicationsFilter=*.exe
 UninstallDisplayIcon={app}\resources\app_icon.ico
 DisableProgramGroupPage=yes
 

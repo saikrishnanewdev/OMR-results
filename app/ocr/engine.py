@@ -835,17 +835,28 @@ class OCREngine:
         if re.match(r'^[71]\d{1,2}$', b_clean):
             b_clean = 'T' + b_clean[1:]
 
-        # Normalize ID No. (3 digits, e.g. 011, 215)
+        # Normalize ID No. (3 digits, e.g. 011, 193, 215)
         id_norm = unicodedata.normalize('NFKC', raw_idno).replace('+', '7').replace('=', '7')
         id_digits = "".join(self.CHAR_TO_DIGIT.get(ch, ch if ch.isdigit() else '') for ch in id_norm)
         id_digits = re.sub(r'\D', '', id_digits)
+        if len(id_digits) < 3 or c_idno < 0.85:
+            z_id = cv2.resize(idno_raw, None, fx=2.5, fy=2.5, interpolation=cv2.INTER_CUBIC)
+            cl_id = self.remove_red_color(z_id)
+            bw_id = cl_id.shape[1] / 3.0
+            box_digs = []
+            for b in range(3):
+                b_crop = cl_id[:, int(b * bw_id + 4):int((b + 1) * bw_id - 4)]
+                d, _ = self.classify_digit_box(b_crop)
+                if d:
+                    box_digs.append(d)
+            if len(box_digs) == 3 and len(id_digits) < 3:
+                id_digits = "".join(box_digs)
         if id_digits and len(id_digits) <= 3:
             id_digits = id_digits.zfill(3)
 
         # Reconcile against 20Q roster if available
         if roster:
             from difflib import SequenceMatcher
-            cand_key = f"{b_clean}-{id_digits}" if (b_clean and id_digits) else (id_digits or b_clean)
             best_rec = None
             best_sc = 0.0
             for rec in roster:
@@ -856,13 +867,24 @@ class OCREngine:
                 r_name = str(rec.get("name", "")).strip().upper()
                 if not (r_bno or r_idno or r_name):
                     continue
+                # If sheet has an ID number, do not let name-only roster rows hijack the student
+                if id_digits and not r_bno and not r_idno:
+                    continue
                 n_sim = SequenceMatcher(None, name_final.upper(), r_name).ratio() if (name_final and r_name) else 0.0
                 if r_bno and r_idno:
-                    b_match = (b_clean == r_bno)
+                    b_match = bool(b_clean and b_clean == r_bno)
+                    i_sim = SequenceMatcher(None, id_digits, r_idno).ratio() if id_digits else 0.0
                     i_match = (id_digits == r_idno)
-                    sc = (0.45 if b_match else 0.0) + (0.45 if i_match else 0.0) + 0.30 * n_sim
-                    if n_sim >= 0.85 and (b_match or not id_digits or len(id_digits) <= 4):
-                        sc = max(sc, n_sim * 0.90)
+                    if b_match and i_match:
+                        sc = 0.90 + 0.10 * n_sim
+                    elif i_match and n_sim >= 0.45:
+                        sc = 0.70 + 0.30 * n_sim
+                    elif i_sim >= 0.65 and n_sim >= 0.65:
+                        sc = 0.45 * i_sim + 0.55 * n_sim + (0.10 if b_match else 0.0)
+                    elif n_sim >= 0.85 and (b_match or not id_digits or len(id_digits) <= 4):
+                        sc = n_sim * 0.90
+                    else:
+                        sc = 0.0
                 elif r_name and name_final:
                     sc = n_sim * 0.90
                 else:
