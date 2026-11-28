@@ -1,10 +1,22 @@
 """Competition ranking algorithm (1224) and tie-breaking policies."""
-from typing import List, Dict
+import re
+from pathlib import Path
+from typing import List, Dict, Tuple
 from app.models.entities import ProcessedSheet
 
 
 class RankingEngine:
     """Computes standard competition ranks with deterministic secondary ordering."""
+
+    @staticmethod
+    def natural_image_key(sheet: ProcessedSheet) -> Tuple:
+        """Returns a natural sort key on image filename so tied ranks order by image number."""
+        name = sheet.file_name or (Path(sheet.file_path).name if sheet.file_path else "")
+        return tuple(
+            (0, int(part)) if part.isdigit() else (1, part.lower())
+            for part in re.split(r"(\d+)", name)
+            if part
+        )
 
     @classmethod
     def compute_ranks(cls, sheets: List[ProcessedSheet]) -> Dict[int, int]:
@@ -22,14 +34,14 @@ class RankingEngine:
         # 1. Total marks (descending)
         # 2. Correct count (descending)
         # 3. Wrong count (ascending)
-        # 4. Display identifier (ascending)
+        # 4. Natural image number / filename (ascending)
         sorted_sheets = sorted(
             rankable_sheets,
             key=lambda s: (
                 -s.total_marks,
                 -s.correct_count,
                 s.wrong_count,
-                s.display_identifier
+                cls.natural_image_key(s)
             )
         )
 

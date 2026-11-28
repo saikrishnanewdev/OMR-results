@@ -70,10 +70,11 @@ class ExcelExporter:
             cell.alignment = header_align
             cell.border = thin_border
 
-        # Sort sheets by rank ascending
+        # Sort sheets by rank ascending, grouping tied ranks by image number
+        from app.evaluation.ranking_engine import RankingEngine
         sorted_sheets = sorted(
             [s for s in sheets if s.status != "REJECTED"],
-            key=lambda s: (s.student_rank, -s.total_marks, s.display_identifier)
+            key=lambda s: (s.student_rank, -s.total_marks, RankingEngine.natural_image_key(s))
         )
 
         # Write Data Rows

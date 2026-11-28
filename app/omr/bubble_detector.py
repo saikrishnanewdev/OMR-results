@@ -98,22 +98,17 @@ class BubbleDetector:
                 detected_opt = "BLANK"
                 status = "UNATTEMPTED"
                 confidence = float(np.clip(1.0 - (best_fill / max(thresh_blank, 1.0)), 0.5, 1.0))
-            elif best_fill >= FILL_MARKED_THRESHOLD and second_fill >= FILL_MARKED_THRESHOLD:
-                # Erasure / double mark disambiguation: if dominant mark >= 1.8x second, accept intended answer
-                if ratio >= 1.8:
-                    detected_opt = OPTION_NAMES[best_idx]
-                    status = "SINGLE"
-                    confidence = float(np.clip(dominance, 0.4, 0.95))
-                else:
-                    detected_opt = "MULTI"
-                    status = "MULTI"
-                    confidence = 0.0
+            elif best_fill >= FILL_MARKED_THRESHOLD and second_fill >= 60.0:
+                # Any second mark >= 60.0 (including light/erased marks) is treated as MULTI (Wrong)
+                detected_opt = "MULTI"
+                status = "MULTI"
+                confidence = 0.0
             elif best_fill >= FILL_MARKED_THRESHOLD and ratio >= 1.3:
                 detected_opt = OPTION_NAMES[best_idx]
                 status = "SINGLE"
             else:
                 # Ambiguous / faint mark / erasure
-                if ratio >= 1.5 and best_fill >= 45.0:
+                if ratio >= 1.5 and best_fill >= thresh_blank:
                     detected_opt = OPTION_NAMES[best_idx]
                     status = "SINGLE"
                 else:

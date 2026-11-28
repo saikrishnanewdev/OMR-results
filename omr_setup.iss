@@ -36,7 +36,7 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 
 [Files]
 ; Main application binaries and libraries
-Source: "dist\OMREvaluationSystem\*"; DestDir: "{app}"; Excludes: "*.db-shm,*.db-wal"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "dist\OMREvaluationSystem\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 ; Application icon
 Source: "resources\app_icon.ico"; DestDir: "{app}\resources"; Flags: ignoreversion
 Source: "resources\app_icon.png"; DestDir: "{app}\resources"; Flags: ignoreversion
