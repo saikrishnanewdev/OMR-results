@@ -52,6 +52,7 @@ class BubbleDetector:
         for q_num in range(1, self.template.total_questions + 1):
             fills = []
             bg_levels = []
+            area_pcts = []
 
             for opt_idx in range(len(OPTION_NAMES)):
                 cx, cy = self.template.get_bubble_center(
@@ -69,14 +70,18 @@ class BubbleDetector:
 
                 patch = ink_map[y1:y2, x1:x2]
                 if patch.shape == (2 * self.radius + 1, 2 * self.radius + 1):
-                    core_mean = float(np.mean(patch[self.core_mask]))
+                    core_pixels = patch[self.core_mask]
+                    core_mean = float(np.mean(core_pixels))
+                    area_pct = float(np.mean(core_pixels >= 80.0)) * 100.0
                     bg_mean = float(np.mean(patch[self.annular_mask])) if np.sum(self.annular_mask) > 0 else 0.0
                 else:
                     core_mean = float(np.mean(patch)) if patch.size > 0 else 0.0
+                    area_pct = float(np.mean(patch >= 80.0)) * 100.0 if patch.size > 0 else 0.0
                     bg_mean = 0.0
 
                 fills.append(core_mean)
                 bg_levels.append(bg_mean)
+                area_pcts.append(area_pct)
 
             # Sort fills descending to assess best and second-best candidate marks
             sorted_indices = sorted(range(4), key=lambda i: fills[i], reverse=True)
@@ -85,6 +90,7 @@ class BubbleDetector:
 
             best_fill = fills[best_idx]
             second_fill = fills[second_idx]
+            best_area_pct = area_pcts[best_idx]
             ratio = best_fill / (second_fill + 1e-4)
 
             # Confidence calculation: combines contrast and dominance ratio
@@ -93,8 +99,11 @@ class BubbleDetector:
             raw_conf = (delta_contrast / 160.0) * dominance
             confidence = float(np.clip(raw_conf, 0.0, 1.0))
 
+            # For 20Q OMRs, require 100% of the bubble core area to be darkened
+            is_20q_underfilled = (self.template.total_questions == 20 and best_area_pct < 100.0)
+
             # Classification rules:
-            if best_fill < thresh_blank:
+            if best_fill < thresh_blank or is_20q_underfilled:
                 detected_opt = "BLANK"
                 status = "UNATTEMPTED"
                 confidence = float(np.clip(1.0 - (best_fill / max(thresh_blank, 1.0)), 0.5, 1.0))
