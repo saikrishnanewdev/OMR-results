@@ -38,6 +38,26 @@ class OCREngine:
     REF_TL_X = 106.0
     REF_TL_Y = 189.0
 
+    GENDER_VALUES = ["MALE", "FEMALE", "OTHER"]
+    COMMUNITY_VALUES = ["OC", "BC-A", "BC-B", "BC-C", "BC-D", "BC-E", "SC", "ST", "EWS", "GENERAL"]
+    AP_TS_DISTRICTS = [
+        # Andhra Pradesh (26 districts + common variants)
+        "ALLURI SITHARAMA RAJU", "ANAKAPALLI", "ANANTAPUR", "ANANTAPURAMU", "ANNAMAYYA",
+        "BAPATLA", "CHITTOOR", "DR B R AMBEDKAR KONASEEMA", "KONASEEMA", "EAST GODAVARI",
+        "ELURU", "GUNTUR", "KAKINADA", "KRISHNA", "KURNOOL", "NANDYAL", "NTR",
+        "PALNADU", "PARVATHIPURAM MANYAM", "PRAKASAM", "SPSR NELLORE", "NELLORE",
+        "SRI SATHYA SAI", "SRIKAKULAM", "TIRUPATI", "VISAKHAPATNAM", "VIZIANAGARAM",
+        "WEST GODAVARI", "YSR KADAPA", "KADAPA",
+        # Telangana (33 districts + common variants)
+        "ADILABAD", "BHADRADRI KOTHAGUDEM", "HANUMAKONDA", "HANAMKONDA", "HYDERABAD",
+        "JAGTIAL", "JANGAON", "JAYASHANKAR BHUPALPALLY", "JOGULAMBA GADWAL", "KAMAREDDY",
+        "KARIMNAGAR", "KHAMMAM", "KOMARAM BHEEM ASIFABAD", "MAHABUBABAD", "MAHABUBNAGAR",
+        "MANCHERIAL", "MEDAK", "MEDCHAL MALKAJGIRI", "MULUGU", "NAGARKURNOOL",
+        "NALGONDA", "NARAYANPET", "NIRMAL", "NIZAMABAD", "PEDDAPALLI",
+        "RAJANNA SIRCILLA", "RANGAREDDY", "SANGAREDDY", "SIDDIPET", "SURYAPET",
+        "VIKARABAD", "WANAPARTHY", "WARANGAL", "YADADRI BHUVANAGIRI",
+    ]
+
     # Character-to-digit confusion matrix for handwritten digits in printed boxes
     CHAR_TO_DIGIT = {
         '0': '0', '1': '1', '2': '2', '3': '3', '4': '4',
@@ -295,6 +315,9 @@ class OCREngine:
                     "name_raw": name_raw,
                     "ht_missing_on_sheet": True
                 }
+                if layout_type in ("200q", "150q"):
+                    g_val, c_val, d_val = self._extract_demographics(aligned_bgr, layout_type)
+                    crops.update({"gender": g_val, "community": c_val, "district": d_val})
                 return final_ht, name_final, name_conf, bool(final_ht), crops
             return final_ht, name_final, name_conf, bool(final_ht)
             
@@ -552,6 +575,9 @@ class OCREngine:
                 "name_raw": name_raw,
                 "ht_missing_on_sheet": False
             }
+            if layout_type in ("200q", "150q"):
+                g_val, c_val, d_val = self._extract_demographics(aligned_bgr, layout_type)
+                crops.update({"gender": g_val, "community": c_val, "district": d_val})
             return final_ht, name_final, conf, is_valid, crops
 
         return final_ht, name_final, conf, is_valid
@@ -1164,6 +1190,56 @@ class OCREngine:
             }
             return ht_clean, name_final, conf, is_valid, crops
         return ht_clean, name_final, conf, is_valid
+
+    def _extract_demographics(self, aligned_bgr: np.ndarray, layout_type: str) -> Tuple[str, str, str]:
+        """Extracts Gender, Community, and (for 200Q) District from calibrated 150Q/200Q sheets."""
+        from difflib import SequenceMatcher
+
+        def _ocr_field(crop_bgr: np.ndarray) -> str:
+            z = cv2.resize(crop_bgr, None, fx=2.5, fy=2.5, interpolation=cv2.INTER_CUBIC)
+            cl = self.remove_red_color(z)
+            gray = cv2.cvtColor(cl, cv2.COLOR_BGR2GRAY)
+            if int(np.sum(gray < 170)) < 40:
+                return ""
+            pad = cv2.copyMakeBorder(cl, 15, 15, 25, 25, cv2.BORDER_CONSTANT, value=[255, 255, 255])
+            hh, ww = pad.shape[:2]
+            scaled = cv2.resize(pad, (max(1, int(ww * 48.0 / hh)), 48), interpolation=cv2.INTER_AREA)
+            preds, _ = self.ocr.text_recognizer([scaled])
+            return unicodedata.normalize("NFKC", preds[0][0]).strip().upper() if preds else ""
+
+        def _snap(raw_txt: str, candidates: List[str], keep_hyphen: bool = False, min_ratio: float = 0.65) -> str:
+            if not raw_txt:
+                return ""
+            cleaned = re.sub(r'[^A-Z0-9\- ]' if keep_hyphen else r'[^A-Z ]', '', raw_txt).strip()
+            cleaned = re.sub(r'\s+', ' ', cleaned)
+            if not cleaned:
+                return ""
+            if keep_hyphen:
+                # Handle BC-A, BC A, BCA -> BC-A
+                compact = cleaned.replace(" ", "")
+                m_bc = re.match(r'^BC\-?([A-E])$', compact)
+                if m_bc:
+                    return f"BC-{m_bc.group(1)}"
+            best_val, best_r = cleaned, 0.0
+            for cand in candidates:
+                r = SequenceMatcher(None, cleaned.replace(" ", ""), cand.replace(" ", "")).ratio()
+                if r > best_r:
+                    best_r, best_val = r, cand
+            return best_val if best_r >= min_ratio else cleaned
+
+        if layout_type == "150q":
+            g_raw = _ocr_field(aligned_bgr[635:685, 455:715])
+            c_raw = _ocr_field(aligned_bgr[690:740, 455:795])
+            d_raw = ""
+        else:
+            g_raw = _ocr_field(aligned_bgr[308:358, 435:680])
+            c_raw = _ocr_field(aligned_bgr[358:408, 435:740])
+            d_raw = _ocr_field(aligned_bgr[408:462, 435:1155])
+
+        gender = _snap(g_raw, self.GENDER_VALUES, keep_hyphen=False, min_ratio=0.60)
+        community = _snap(c_raw, self.COMMUNITY_VALUES, keep_hyphen=True, min_ratio=0.65)
+        district = _snap(d_raw, self.AP_TS_DISTRICTS, keep_hyphen=False, min_ratio=0.65) if d_raw else ""
+        return gender, community, district
 
     def recognize_hall_ticket(self, image_bgr: np.ndarray, exam_prefix: Optional[str] = None) -> Tuple[str, float, bool]:
         """Recognizes student Hall Ticket Number from character field."""

@@ -405,6 +405,9 @@ def export_results_to_excel(
 ) -> Path:
     """Exports structured batch results to a formatted Excel workbook with file lock safety."""
     is_20q_batch = any(r.get("B No") or r.get("ID No") for r in results)
+    has_demo = any(r.get("_layout_type") in ("200q", "150q") or r.get("Gender") or r.get("Community") or r.get("District") for r in results)
+    has_district = any(r.get("_layout_type") == "200q" or r.get("District") for r in results)
+    demo_cols = (["Gender", "Community"] + (["District"] if has_district else [])) if has_demo else []
 
     if has_evaluation:
         if is_20q_batch:
@@ -421,6 +424,7 @@ def export_results_to_excel(
                 "Wrong Marks",
                 "Unattempted",
                 "Unattempted Marks",
+                "Invalid",
                 "Confidence %",
                 "Status"
             ]
@@ -429,6 +433,7 @@ def export_results_to_excel(
                 "Rank",
                 "File Name",
                 "Hall Ticket / Name",
+                *demo_cols,
                 "Identification Type",
                 "Total Marks",
                 "Correct",
@@ -437,6 +442,7 @@ def export_results_to_excel(
                 "Wrong Marks",
                 "Unattempted",
                 "Unattempted Marks",
+                "Invalid",
                 "Confidence %",
                 "Status"
             ]
@@ -881,6 +887,10 @@ def process_folder(
                 "B No": crops.get("b_no", ""),
                 "ID No": crops.get("id_no", ""),
                 "Candidate Name": name if name else "",
+                "Gender": crops.get("gender", ""),
+                "Community": crops.get("community", ""),
+                "District": crops.get("district", ""),
+                "_layout_type": layout_type,
                 "_detected_name": name if name else "",
                 "Identification Type": id_type,
                 "Confidence %": round(conf, 4),
@@ -899,6 +909,7 @@ def process_folder(
                     "Wrong Marks": float(wrong_marks),
                     "Unattempted": int(unattempted_cnt),
                     "Unattempted Marks": float(unattempted_marks),
+                    "Invalid": int(scoring_engine.last_invalid_count),
                 })
 
             results.append(record)

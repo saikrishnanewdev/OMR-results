@@ -38,6 +38,15 @@ class DatabaseManager:
                 schema_sql = f.read()
             with self.get_connection() as conn:
                 conn.executescript(schema_sql)
+                cols = {r[1] for r in conn.execute("PRAGMA table_info(processed_sheets)").fetchall()}
+                for col_name, col_def in [
+                    ("invalid_count", "INTEGER NOT NULL DEFAULT 0"),
+                    ("gender", "TEXT DEFAULT ''"),
+                    ("community", "TEXT DEFAULT ''"),
+                    ("district", "TEXT DEFAULT ''"),
+                ]:
+                    if col_name not in cols:
+                        conn.execute(f"ALTER TABLE processed_sheets ADD COLUMN {col_name} {col_def}")
 
     def backup_database(self, destination_path: Path) -> Path:
         """Performs an online live zero-downtime database backup."""

@@ -62,11 +62,15 @@ class ProcessedSheet:
     hall_ticket_final: str = ""
     candidate_name_ocr: str = ""
     candidate_name_final: str = ""
+    gender: str = ""
+    community: str = ""
+    district: str = ""
     status: str = "PENDING"  # SUCCESS, REVIEW_REQUIRED, REJECTED, PENDING
     review_reason: str = ""
     correct_count: int = 0
     wrong_count: int = 0
     unattempted_count: int = 0
+    invalid_count: int = 0
     total_marks: float = 0.00
     student_rank: int = 0
     skew_angle: float = 0.0

@@ -989,6 +989,7 @@ class ClientWindow(QMainWindow):
                 r["Wrong Marks"] = round(wrong_cnt * w_mark, 2)
                 r["Unattempted"] = un_cnt
                 r["Unattempted Marks"] = round(un_cnt * u_mark, 2)
+                r["Invalid"] = engine.last_invalid_count
                 r["Total Marks"] = tot_marks
                 recalculated_count += 1
 

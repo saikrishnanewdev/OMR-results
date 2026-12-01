@@ -99,19 +99,25 @@ class BubbleDetector:
             raw_conf = (delta_contrast / 160.0) * dominance
             confidence = float(np.clip(raw_conf, 0.0, 1.0))
 
-            # For 20Q OMRs, require 100% of the bubble core area to be darkened
-            is_20q_underfilled = (self.template.total_questions == 20 and best_area_pct < 100.0)
+            # Require 100% core area for 20Q OMRs, and >= 80% for denser layouts (50Q/150Q/160Q/200Q)
+            min_area_pct = 100.0 if self.template.total_questions == 20 else 80.0
+            is_underfilled = (best_area_pct < min_area_pct)
 
             # Classification rules:
-            if best_fill < thresh_blank or is_20q_underfilled:
+            if best_fill < thresh_blank:
                 detected_opt = "BLANK"
                 status = "UNATTEMPTED"
                 confidence = float(np.clip(1.0 - (best_fill / max(thresh_blank, 1.0)), 0.5, 1.0))
             elif best_fill >= FILL_MARKED_THRESHOLD and second_fill >= 60.0:
-                # Any second mark >= 60.0 (including light/erased marks) is treated as MULTI (Wrong)
+                # Any second mark >= 60.0 (including light/erased marks) is treated as MULTI (Invalid)
                 detected_opt = "MULTI"
                 status = "MULTI"
                 confidence = 0.0
+            elif is_underfilled:
+                # Half-bubbled / underfilled (< 100% core area) is treated as INVALID
+                detected_opt = "INVALID"
+                status = "INVALID"
+                confidence = min(confidence, 0.5)
             elif best_fill >= FILL_MARKED_THRESHOLD and ratio >= 1.3:
                 detected_opt = OPTION_NAMES[best_idx]
                 status = "SINGLE"

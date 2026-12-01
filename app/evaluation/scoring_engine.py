@@ -70,15 +70,9 @@ class ScoringEngine:
                 classification = "UNATTEMPTED"
                 marks = dec_unattempted
                 unattempted_count += 1
-            elif det == "MULTI":
-                classification = "MULTI"
-                marks = dec_wrong
-                wrong_count += 1
-                ambiguous_count += 1
-            elif det == "AMBIGUOUS":
-                classification = "AMBIGUOUS"
-                marks = dec_wrong
-                wrong_count += 1
+            elif det in ("MULTI", "AMBIGUOUS", "INVALID"):
+                classification = det
+                marks = Decimal("0.00")
                 ambiguous_count += 1
             elif det == correct_ans:
                 classification = "CORRECT"
@@ -105,11 +99,13 @@ class ScoringEngine:
 
         # Mathematical reconciliation check for evaluated range
         num_evaluated = max(0, to_q - from_q + 1)
-        reconciled_sum = correct_count + wrong_count + unattempted_count
+        reconciled_sum = correct_count + wrong_count + unattempted_count + ambiguous_count
         if reconciled_sum != num_evaluated:
             raise ValueError(
-                f"Arithmetic reconciliation failed: {correct_count} + {wrong_count} + {unattempted_count} = {reconciled_sum} != {num_evaluated}"
+                f"Arithmetic reconciliation failed: {correct_count} + {wrong_count} + {unattempted_count} + {ambiguous_count} = {reconciled_sum} != {num_evaluated}"
             )
+
+        self.last_invalid_count = ambiguous_count
 
         total_marks = float(total_score_dec.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
 

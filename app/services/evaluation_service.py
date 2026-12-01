@@ -105,9 +105,12 @@ class EvaluationService:
 
         # 3. Student Identification (Hall Ticket and Candidate Name)
         prefix = exam.code.strip() if (exam and exam.code and exam.code.strip()) else None
-        ht_text, name_text, ocr_conf, ht_valid = self.ocr.extract_identity(
-            aligned_bgr, exam_prefix=prefix, layout_type=layout_type
+        ht_text, name_text, ocr_conf, ht_valid, crops = self.ocr.extract_identity(
+            aligned_bgr, exam_prefix=prefix, layout_type=layout_type, return_crops=True
         )
+        gender_text = crops.get("gender", "")
+        community_text = crops.get("community", "")
+        district_text = crops.get("district", "")
         ht_conf = ocr_conf
         name_conf = ocr_conf
 
@@ -138,11 +141,15 @@ class EvaluationService:
             hall_ticket_final=ht_text,
             candidate_name_ocr=name_text,
             candidate_name_final=name_text,
+            gender=gender_text,
+            community=community_text,
+            district=district_text,
             status=status,
             review_reason=review_reason,
             correct_count=correct_cnt,
             wrong_count=wrong_cnt,
             unattempted_count=unattempted_cnt,
+            invalid_count=scorer.last_invalid_count,
             total_marks=total_score,
             student_rank=0,  # Will be ranked across batch
             skew_angle=round(skew_angle, 2),
@@ -224,6 +231,7 @@ class EvaluationService:
                 sheet.correct_count = correct_cnt
                 sheet.wrong_count = wrong_cnt
                 sheet.unattempted_count = unattempted_cnt
+                sheet.invalid_count = scorer.last_invalid_count
                 sheet.total_marks = total_score
                 sheet.status = "VERIFIED"
 

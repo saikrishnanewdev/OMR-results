@@ -57,7 +57,8 @@ class ExcelValidator:
             marks_val = ws.cell(row=row_idx, column=4).value
             wrong_val = ws.cell(row=row_idx, column=5).value
             unattempted_val = ws.cell(row=row_idx, column=6).value
-            rank_val = ws.cell(row=row_idx, column=7).value
+            invalid_val = ws.cell(row=row_idx, column=7).value
+            rank_val = ws.cell(row=row_idx, column=8).value
 
             # Skip trailing empty rows if any
             if file_val is None and id_val is None:
@@ -74,17 +75,18 @@ class ExcelValidator:
                 c_num = int(correct_val or 0)
                 w_num = int(wrong_val or 0)
                 u_num = int(unattempted_val or 0)
+                inv_num = int(invalid_val or 0)
                 m_num = Decimal(str(marks_val or 0.0))
                 r_num = int(rank_val or 0)
             except (ValueError, TypeError) as num_err:
                 errors.append(f"Row {row_idx}: Non-numeric score or rank values: {num_err}")
                 continue
 
-            # Arithmetic check: Correct + Wrong + Unattempted = 160
-            row_sum = c_num + w_num + u_num
+            # Arithmetic check: Correct + Wrong + Unattempted + Invalid = total_questions
+            row_sum = c_num + w_num + u_num + inv_num
             if row_sum != total_questions:
                 errors.append(
-                    f"Row {row_idx} ({id_val}): Question sum mismatch: {c_num} + {w_num} + {u_num} = {row_sum} != {total_questions}"
+                    f"Row {row_idx} ({id_val}): Question sum mismatch: {c_num} + {w_num} + {u_num} + {inv_num} = {row_sum} != {total_questions}"
                 )
 
             # Score check: Correct Marks = Correct * 0.50

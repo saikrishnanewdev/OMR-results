@@ -124,14 +124,15 @@ class Repository:
             cur.execute("""
                 INSERT OR REPLACE INTO processed_sheets
                 (id, exam_id, file_path, file_name, file_hash, hall_ticket_ocr, hall_ticket_final,
-                 candidate_name_ocr, candidate_name_final, status, review_reason, correct_count,
-                 wrong_count, unattempted_count, total_marks, student_rank, skew_angle, processed_at, verified_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 candidate_name_ocr, candidate_name_final, gender, community, district, status, review_reason, correct_count,
+                 wrong_count, unattempted_count, invalid_count, total_marks, student_rank, skew_angle, processed_at, verified_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, (
                 sheet.id, sheet.exam_id, sheet.file_path, sheet.file_name, sheet.file_hash,
                 sheet.hall_ticket_ocr, sheet.hall_ticket_final, sheet.candidate_name_ocr,
-                sheet.candidate_name_final, sheet.status, sheet.review_reason, sheet.correct_count,
-                sheet.wrong_count, sheet.unattempted_count, sheet.total_marks, sheet.student_rank,
+                sheet.candidate_name_final, sheet.gender, sheet.community, sheet.district,
+                sheet.status, sheet.review_reason, sheet.correct_count,
+                sheet.wrong_count, sheet.unattempted_count, sheet.invalid_count, sheet.total_marks, sheet.student_rank,
                 sheet.skew_angle, sheet.processed_at, sheet.verified_at
             ))
             sheet_id = cur.lastrowid or sheet.id
@@ -282,9 +283,14 @@ class Repository:
             hall_ticket_final=row["hall_ticket_final"] or "",
             candidate_name_ocr=row["candidate_name_ocr"] or "",
             candidate_name_final=row["candidate_name_final"] or "",
+            gender=row["gender"] if "gender" in row.keys() and row["gender"] else "",
+            community=row["community"] if "community" in row.keys() and row["community"] else "",
+            district=row["district"] if "district" in row.keys() and row["district"] else "",
             status=row["status"], review_reason=row["review_reason"] or "",
             correct_count=row["correct_count"], wrong_count=row["wrong_count"],
-            unattempted_count=row["unattempted_count"], total_marks=row["total_marks"],
+            unattempted_count=row["unattempted_count"],
+            invalid_count=row["invalid_count"] if "invalid_count" in row.keys() else 0,
+            total_marks=row["total_marks"],
             student_rank=row["student_rank"], skew_angle=row["skew_angle"] or 0.0,
             processed_at=row["processed_at"], verified_at=row["verified_at"]
         )

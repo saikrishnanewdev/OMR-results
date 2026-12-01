@@ -18,6 +18,7 @@ class ExcelExporter:
         "Correct Marks",
         "Wrong",
         "Unattempted",
+        "Invalid",
         "Student Rank"
     ]
 
@@ -61,9 +62,14 @@ class ExcelExporter:
             bottom=Side(style="thin", color="D9D9D9")
         )
 
+        has_demographics = any((s.gender or s.community or s.district) for s in sheets if s.status != "REJECTED")
+        active_cols = list(cls.COLUMNS)
+        if has_demographics:
+            active_cols[2:2] = ["Gender", "Community", "District"]
+
         # Write Header Row
         ws.row_dimensions[1].height = 28
-        for col_idx, col_name in enumerate(cls.COLUMNS, start=1):
+        for col_idx, col_name in enumerate(active_cols, start=1):
             cell = ws.cell(row=1, column=col_idx, value=col_name)
             cell.font = header_font
             cell.fill = header_fill
@@ -94,40 +100,55 @@ class ExcelExporter:
             c2.alignment = align_left
             c2.border = thin_border
 
+            col_offset = 3 if has_demographics else 0
+            if has_demographics:
+                for d_idx, d_val in enumerate((sheet.gender, sheet.community, sheet.district), start=3):
+                    dc = ws.cell(row=row_idx, column=d_idx, value=d_val)
+                    dc.font = data_font
+                    dc.alignment = align_left
+                    dc.border = thin_border
+
             # 3. Correct
-            c3 = ws.cell(row=row_idx, column=3, value=sheet.correct_count)
+            c3 = ws.cell(row=row_idx, column=3 + col_offset, value=sheet.correct_count)
             c3.font = data_font
             c3.number_format = "0"
             c3.alignment = align_right
             c3.border = thin_border
 
             # 4. Correct Marks (Two decimal places)
-            c4 = ws.cell(row=row_idx, column=4, value=sheet.total_marks)
+            c4 = ws.cell(row=row_idx, column=4 + col_offset, value=sheet.total_marks)
             c4.font = data_font
             c4.number_format = "0.00"
             c4.alignment = align_right
             c4.border = thin_border
 
             # 5. Wrong
-            c5 = ws.cell(row=row_idx, column=5, value=sheet.wrong_count)
+            c5 = ws.cell(row=row_idx, column=5 + col_offset, value=sheet.wrong_count)
             c5.font = data_font
             c5.number_format = "0"
             c5.alignment = align_right
             c5.border = thin_border
 
             # 6. Unattempted
-            c6 = ws.cell(row=row_idx, column=6, value=sheet.unattempted_count)
+            c6 = ws.cell(row=row_idx, column=6 + col_offset, value=sheet.unattempted_count)
             c6.font = data_font
             c6.number_format = "0"
             c6.alignment = align_right
             c6.border = thin_border
 
-            # 7. Student Rank
-            c7 = ws.cell(row=row_idx, column=7, value=sheet.student_rank)
+            # 7. Invalid
+            c7 = ws.cell(row=row_idx, column=7 + col_offset, value=sheet.invalid_count)
             c7.font = data_font
             c7.number_format = "0"
             c7.alignment = align_right
             c7.border = thin_border
+
+            # 8. Student Rank
+            c8 = ws.cell(row=row_idx, column=8 + col_offset, value=sheet.student_rank)
+            c8.font = data_font
+            c8.number_format = "0"
+            c8.alignment = align_right
+            c8.border = thin_border
 
         # Auto-adjust column widths
         for col in ws.columns:
