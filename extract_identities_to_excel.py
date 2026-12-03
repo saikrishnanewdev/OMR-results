@@ -764,6 +764,49 @@ def process_folder(
 
     results = []
 
+    # Pre-scan up to 15 evenly spaced sheets (plus roster) to learn dominant 20Q B No. codes & prefix dynamically
+    batch_valid_bnos = {str(r.get("b_no", "")).strip().upper() for r in roster_records if r.get("b_no")}
+    batch_default_letter = None
+    batch_dominant_bno = None
+    if image_files:
+        from collections import Counter
+        bno_counts = Counter()
+        letter_counts = Counter()
+        sample_n = min(15, len(image_files))
+        step = max(1, len(image_files) // sample_n)
+        for sf in image_files[::step][:sample_n]:
+            s_img = cv2.imread(str(sf))
+            if s_img is None:
+                continue
+            s_l, s_r, _ = Preprocessor.detect_timing_tracks(s_img)
+            s_lay = Preprocessor.detect_layout_type(
+                s_l, s_r, total_questions=num_questions if has_evaluation else None, image_shape=s_img.shape
+            )
+            if s_lay != "20q":
+                break
+            s_al, _ = Preprocessor.align_and_deskew(s_img, layout_type="20q")
+            _, _, s_c, _, s_crops = engine.extract_identity(s_al, return_crops=True, layout_type="20q")
+            sb = s_crops.get("b_no", "")
+            if sb and re.match(r'^[A-Z]{1,2}\d{1,2}$', sb) and s_c >= 0.45:
+                bno_counts[sb] += 1
+                letter_counts[sb[0]] += 1
+        for rb in batch_valid_bnos:
+            if rb and re.match(r'^[A-Z]{1,2}\d{1,2}$', rb):
+                letter_counts[rb[0]] += 2
+        for sb, cnt in bno_counts.items():
+            if cnt >= 2 or (len(bno_counts) == 1 and cnt >= 1):
+                batch_valid_bnos.add(sb)
+        if letter_counts:
+            batch_default_letter = letter_counts.most_common(1)[0][0]
+        total_sampled_bno = sum(bno_counts.values())
+        if total_sampled_bno >= 3:
+            top_bno, top_cnt = bno_counts.most_common(1)[0]
+            if top_cnt / total_sampled_bno >= 0.60:
+                batch_dominant_bno = top_bno
+                batch_valid_bnos.add(top_bno)
+        if batch_valid_bnos:
+            print(f"Batch B No. Context  : {sorted(batch_valid_bnos)} (Prefix: {batch_default_letter or 'Auto'}, Dominant: {batch_dominant_bno or 'None'})")
+
     start_time = time.time()
     for idx, fpath in enumerate(image_files, 1):
         print(f"[{idx:02d}/{len(image_files):02d}] Processing: {fpath.name:<22}", end=" ... ", flush=True)
@@ -803,7 +846,14 @@ def process_folder(
 
             # 2. Extract Student Identity (HT / Name)
             ht, name, conf, valid, crops = engine.extract_identity(
-                aligned, exam_prefix=active_prefix, roster=roster_records, return_crops=True, layout_type=layout_type
+                aligned,
+                exam_prefix=active_prefix,
+                roster=roster_records,
+                return_crops=True,
+                layout_type=layout_type,
+                valid_bnos=batch_valid_bnos if layout_type == "20q" else None,
+                default_bno_letter=batch_default_letter if layout_type == "20q" else None,
+                dominant_bno=batch_dominant_bno if layout_type == "20q" else None
             )
 
             # Save cropped debug images
@@ -856,7 +906,9 @@ def process_folder(
                     # Physically written Hall Ticket
                     identity_val = ht
                     id_type = "HALL TICKET"
-                    if conf < 0.60:
+                    if crops.get("roster_name_mismatch"):
+                        status = "REVIEW_REQUIRED (HT / Name Mismatch)"
+                    elif conf < (0.75 if layout_type == "20q" else 0.60):
                         status = "REVIEW_REQUIRED (Low Confidence)"
                     elif roster_rolls and ht.upper() not in roster_rolls:
                         # Rule 1: Roster Membership Gatekeeper

@@ -162,16 +162,16 @@ class LicenseDialog(QDialog):
     def _refresh_state(self):
         info = license_manager.get_status()
         if info["is_activated"]:
-            self.lbl_notice.setText("✅ Your software is permanently licensed and active.")
+            self.lbl_notice.setText("✅ " + info["message"])
             self.lbl_notice.setStyleSheet("color: #3FB950; font-weight: bold;")
-            self.txt_key.setText("ACTIVATED (FULL ACCESS)")
+            self.txt_key.setText("ACTIVATED (FULL ACCESS)" if info["days_left"] >= 9999 else info["message"])
             self.txt_key.setEnabled(False)
             self.btn_activate.setEnabled(False)
         elif info["status"] == "TRIAL":
             self.lbl_notice.setText(f"⏱️ You are currently using the 3-day evaluation trial ({info['days_left']} day(s) remaining).")
             self.lbl_notice.setStyleSheet("color: #D29922;")
         else:
-            self.lbl_notice.setText("⚠️ Your 3-day evaluation trial has EXPIRED. Please enter a valid activation key to unlock.")
+            self.lbl_notice.setText("⚠️ " + info["message"])
             self.lbl_notice.setStyleSheet("color: #F85149; font-weight: bold;")
 
     def _copy_machine_id(self):

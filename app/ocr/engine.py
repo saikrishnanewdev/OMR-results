@@ -238,7 +238,10 @@ class OCREngine:
         roster: Optional[List[Dict[str, str]]] = None,
         return_crops: bool = False,
         is_200q: Optional[bool] = None,
-        layout_type: Optional[str] = None
+        layout_type: Optional[str] = None,
+        valid_bnos: Optional[set] = None,
+        default_bno_letter: Optional[str] = None,
+        dominant_bno: Optional[str] = None
     ):
         """
         Dynamically extracts Hall Ticket Number and Candidate Name from an aligned sheet image.
@@ -260,7 +263,12 @@ class OCREngine:
 
         if layout_type == "20q":
             return self._extract_20q_identity(
-                aligned_bgr, roster=roster, return_crops=return_crops
+                aligned_bgr,
+                roster=roster,
+                return_crops=return_crops,
+                valid_bnos=valid_bnos,
+                default_bno_letter=default_bno_letter,
+                dominant_bno=dominant_bno
             )
         if layout_type == "50q":
             return self._extract_50q_identity(
@@ -588,12 +596,18 @@ class OCREngine:
         Resolves cursive 2s, crossed 7s, and ambiguous 5s with 100% digit purity.
         """
         gray = cv2.cvtColor(box_bgr, cv2.COLOR_BGR2GRAY) if len(box_bgr.shape) == 3 else box_bgr
-        if np.sum(gray < 180) < 60:
+        ys, xs = np.where(gray < 175)
+        if len(xs) < 45:
             return "", 0.0
-        h, w = box_bgr.shape[:2]
+        sub_box = box_bgr[
+            max(0, int(ys.min()) - 2):min(box_bgr.shape[0], int(ys.max()) + 3),
+            max(0, int(xs.min()) - 2):min(box_bgr.shape[1], int(xs.max()) + 3),
+        ]
+        pad_box = cv2.copyMakeBorder(sub_box, 4, 4, 14, 14, cv2.BORDER_CONSTANT, value=[255, 255, 255])
+        h, w = pad_box.shape[:2]
         wh_ratio = w * 1.0 / h
         rec = self.ocr.text_recognizer
-        norm_img = rec.resize_norm_img(box_bgr, wh_ratio)[np.newaxis, :].astype(np.float32)
+        norm_img = rec.resize_norm_img(pad_box, wh_ratio)[np.newaxis, :].astype(np.float32)
         preds = rec.session(norm_img)[0]
         
         char_list = rec.character_dict_path
@@ -826,25 +840,54 @@ class OCREngine:
         self,
         aligned_bgr: np.ndarray,
         roster: Optional[List[Dict[str, str]]] = None,
-        return_crops: bool = False
+        return_crops: bool = False,
+        valid_bnos: Optional[set] = None,
+        default_bno_letter: Optional[str] = None,
+        dominant_bno: Optional[str] = None
     ):
         """
         Extracts B No., ID No., and Candidate Name from the 20Q Daily Test landscape sheet.
         Returns standard 4-tuple (or 5-tuple with crops dict including 'b_no' and 'id_no').
         """
         name_raw = aligned_bgr[183:240, 445:1250]
-        bno_raw = aligned_bgr[192:236, 1286:1368]
-        idno_raw_full = aligned_bgr[192:236, 1372:1485]
-        idno_raw = aligned_bgr[192:232, 1372:1483]
+        bno_raw = aligned_bgr[188:238, 1295:1383]
+        idno_raw_full = aligned_bgr[188:238, 1376:1502]
+        idno_raw = aligned_bgr[192:232, 1380:1497]
 
         name_final, name_conf, pad_nm = self._extract_candidate_name(name_raw, layout_type="20q")
 
-        def _ocr_box(raw_crop: np.ndarray) -> Tuple[str, float, np.ndarray]:
-            z = cv2.resize(raw_crop, None, fx=2.5, fy=2.5, interpolation=cv2.INTER_CUBIC)
+        def _clean_20q_crop(raw_crop: np.ndarray, num_cells: int = 1, zoom: float = 1.8) -> np.ndarray:
+            z = cv2.resize(raw_crop, None, fx=zoom, fy=zoom, interpolation=cv2.INTER_CUBIC)
             cl = self.remove_red_color(z)
-            pad = cv2.copyMakeBorder(cl, 15, 15, 25, 25, cv2.BORDER_CONSTANT, value=[255, 255, 255])
+            # Clean remaining pale pink/red border halos while preserving blue (B >= R) & black (R < 100) pen ink
+            bb, gg, rr = cv2.split(cl)
+            pink_halo = (rr > 100) & (rr.astype(int) - gg.astype(int) > 12) & (rr.astype(int) - bb.astype(int) > 8)
+            cl[pink_halo] = [255, 255, 255]
+            if num_cells == 3:
+                h_c, w_c = cl.shape[:2]
+                g_c = cv2.cvtColor(cl, cv2.COLOR_BGR2GRAY)
+                bw_c = w_c / 3.0
+                pad_x = max(4, int(round(2.5 * zoom)))
+                div_x = max(2, int(round(1.5 * zoom)))
+                pad_y = max(3, int(round(2.0 * zoom)))
+                bands = [
+                    (0, pad_x),
+                    (int(bw_c - div_x), int(bw_c + div_x + 1)),
+                    (int(2 * bw_c - div_x), int(2 * bw_c + div_x + 1)),
+                    (w_c - pad_x, w_c),
+                ]
+                for x1, x2 in bands:
+                    x1, x2 = max(0, x1), min(w_c, x2)
+                    cl[:, x1:x2][g_c[:, x1:x2] > 115] = [255, 255, 255]
+                for y1, y2 in [(0, pad_y), (h_c - pad_y, h_c)]:
+                    cl[y1:y2, :][g_c[y1:y2, :] > 115] = [255, 255, 255]
+            return cl
+
+        def _ocr_box(raw_crop: np.ndarray, num_cells: int = 1) -> Tuple[str, float, np.ndarray]:
+            cl = _clean_20q_crop(raw_crop, num_cells=num_cells, zoom=1.8)
+            pad = cv2.copyMakeBorder(cl, 18, 18, 28, 28, cv2.BORDER_CONSTANT, value=[255, 255, 255])
             gray = cv2.cvtColor(cl, cv2.COLOR_BGR2GRAY)
-            if int(np.sum(gray < 170)) < 50:
+            if int(np.sum(gray < 170)) < 30:
                 return "", 0.0, pad
             hh, ww = pad.shape[:2]
             scaled = cv2.resize(pad, (max(1, int(ww * 48.0 / hh)), 48), interpolation=cv2.INTER_AREA)
@@ -859,9 +902,10 @@ class OCREngine:
                 return "TA1"
             cleaned = re.sub(r'[^A-Z0-9]', '', txt)
             cleaned = re.sub(r'^[IL1\|]+(T\d+)', r'\1', cleaned)
+            lead_letter = default_bno_letter or "T"
             if re.match(r'^[71]\d{1,2}$', cleaned):
-                cleaned = 'T' + cleaned[1:]
-            # B No. always starts with English letters (e.g. T, TA) followed by digits
+                cleaned = lead_letter + cleaned[1:]
+            # B No. always starts with English letters (e.g. T, TA, E) followed by digits
             m_bno = re.match(r'^(TA|[A-Z])([A-Z0-9]+)$', cleaned)
             if m_bno:
                 prefix, suffix = m_bno.group(1), m_bno.group(2)
@@ -872,7 +916,7 @@ class OCREngine:
             return cleaned
 
         raw_bno, c_bno, pad_bno = _ocr_box(bno_raw)
-        raw_idno, c_idno, pad_idno = _ocr_box(idno_raw_full)
+        raw_idno, c_idno, pad_idno = _ocr_box(idno_raw_full, num_cells=3)
 
         # Normalize B No. (e.g. T13, T14, TA1)
         b_clean = _normalize_bno(raw_bno)
@@ -891,7 +935,7 @@ class OCREngine:
             y0, y1 = int(ys_c.min()), int(ys_c.max())
             x0, x1 = int(xs_c.min()), int(xs_c.max())
             ih, iw = y1 - y0 + 1, x1 - x0 + 1
-            if ih < 20 or iw < 14:
+            if ih < 20 or iw < 14 or ih >= 1.9 * iw:
                 return False
             ink = (gray_crop[y0:y1 + 1, x0:x1 + 1] < 175)
             top_cols = np.where(np.any(ink[:max(1, ih // 4), :], axis=0))[0]
@@ -903,13 +947,15 @@ class OCREngine:
             mid_w = int(mid_cols.max() - mid_cols.min() + 1)
             bot_w = int(bot_cols.max() - bot_cols.min() + 1)
             tl_fill = float(np.mean(ink[int(0.26 * ih):int(0.45 * ih), :max(1, int(0.30 * iw))]))
-            return (top_w >= 0.50 * iw) and (mid_w >= 0.55 * iw) and (bot_w <= 0.45 * iw) and (tl_fill < 0.25)
+            return (top_w >= 0.50 * iw) and (mid_w >= 0.55 * iw) and (bot_w <= 0.45 * iw) and (tl_fill < 0.08)
 
         # Box-first 3-box recognition for ID No. (empty boxes are spaces, never 0 or 1)
-        z_id = cv2.resize(idno_raw, None, fx=2.5, fy=2.5, interpolation=cv2.INTER_CUBIC)
-        cl_id = self.remove_red_color(z_id)
+        cl_id = _clean_20q_crop(idno_raw, num_cells=3)
         bw_id = cl_id.shape[1] / 3.0
         box_digs: List[Tuple[str, float]] = []
+        crossed_seven_idxs = set()
+        non_loop_one_idxs = set()
+        narrow_one_idxs = set()
         for b in range(3):
             b_crop = cl_id[4:-4, int(b * bw_id + 6):int((b + 1) * bw_id - 6)]
             c_gray = cv2.cvtColor(b_crop, cv2.COLOR_BGR2GRAY)
@@ -932,34 +978,120 @@ class OCREngine:
                     row_xs = np.where(ink_sub[ry, :])[0]
                     if len(row_xs) >= 2 and int(row_xs[-1] - row_xs[0] + 1) > len(row_xs) + 1:
                         gap_rows += 1
-                top_closed = bool(np.any(ink_sub[:max(1, int(0.25 * ih_l)), :]))
-                bot_closed = bool(np.any(ink_sub[int(0.75 * ih_l):, :]))
+                top_band = ink_sub[:max(2, int(0.20 * ih_l)), :]
+                top_cols = np.where(np.any(top_band, axis=0))[0]
+                # A closed '0' has a continuous top arch & wide bottom arch (not a stray dot next to '1')
+                top_closed = (
+                    len(top_cols) > 0
+                    and (int(top_cols[-1] - top_cols[0] + 1) >= 0.45 * iw_l)
+                    and (int(top_cols[-1] - top_cols[0] + 1) <= len(top_cols) + 2)
+                )
+                bot_cols = np.where(np.any(ink_sub[int(0.75 * ih_l):, :], axis=0))[0]
+                bot_closed = len(bot_cols) > 0 and (int(bot_cols[-1] - bot_cols[0] + 1) >= 0.45 * iw_l)
                 return gap_rows >= 2 and top_closed and bot_closed
 
             d, d_conf = self.classify_digit_box(b_crop)
             has_loop = _has_hollow_loop(c_gray)
-            if ink_h >= 2.2 * ink_w and ink_h >= 18 and (d_conf < 0.70 or (d == "0" and ink_h >= 2.5 * ink_w and not has_loop)):
+            if (d in ("", "0", "1", "2", "3", "5", "7") or d_conf < 0.80) and _is_crossed_seven(c_gray):
+                d, d_conf = "7", max(d_conf, 0.75)
+                crossed_seven_idxs.add(len(box_digs))
+            elif ink_h >= 2.2 * ink_w and ink_h >= 18 and (d_conf < 0.70 or (d == "0" and ink_h >= 2.5 * ink_w and not has_loop)):
                 if has_loop and d == "1":
                     d, d_conf = "0", max(d_conf, 0.75)
                 elif not has_loop:
                     # Small vertical line is '1' (never 0)
                     d, d_conf = "1", max(d_conf, 0.75)
-            elif d == "1" and d_conf < 0.75 and ink_w >= 0.50 * ink_h:
-                if _has_hollow_loop(c_gray) and np.mean(c_gray[int(ys.min()):int(ys.min()) + max(2, int(0.2 * ink_h)), int(xs.min()):int(xs.max()) + 1] < 175) > 0.25 and np.mean(c_gray[int(ys.max()) - max(2, int(0.2 * ink_h)):int(ys.max()) + 1, int(xs.min()):int(xs.max()) + 1] < 175) > 0.25:
+            elif d == "1" and d_conf < 0.70 and has_loop:
+                ink_1h = (c_gray[int(ys.min()):int(ys.max()) + 1, int(xs.min()):int(xs.max()) + 1] < 175).astype(np.uint8) * 255
+                cnts_1h, hier_1h = cv2.findContours(ink_1h, cv2.RETR_CCOMP, cv2.CHAIN_APPROX_SIMPLE)
+                has_real_hole = hier_1h is not None and any(
+                    hh[3] != -1 and cv2.contourArea(cnts_1h[ii]) >= 10 for ii, hh in enumerate(hier_1h[0])
+                )
+                if has_real_hole:
                     d, d_conf = "0", max(d_conf, 0.75)
-                else:
-                    # Too wide for a '1' (e.g. open-top '4' with strong right stem); cross-check with RapidOCR
-                    pad_c = cv2.copyMakeBorder(b_crop, 15, 15, 25, 25, cv2.BORDER_CONSTANT, value=[255, 255, 255])
-                    hh_c, ww_c = pad_c.shape[:2]
-                    sc_c = cv2.resize(pad_c, (max(1, int(ww_c * 48.0 / hh_c)), 48), interpolation=cv2.INTER_AREA)
-                    preds_c, _ = self.ocr.text_recognizer([sc_c])
-                    if preds_c:
-                        txt_c = preds_c[0][0].strip()
-                        mapped_c = id_char_map.get(txt_c, txt_c if txt_c.isdigit() else "")
-                        if mapped_c.isdigit() and len(mapped_c) == 1:
-                            d, d_conf = mapped_c, max(d_conf, float(preds_c[0][1]))
-            elif (d in ("", "1", "2", "3", "5", "7") or d_conf < 0.65) and _is_crossed_seven(c_gray):
-                d, d_conf = "7", max(d_conf, 0.75)
+            elif d_conf < 0.15 and not has_loop and ink_h >= 20 and ink_w >= 14:
+                y0_4, y1_4 = int(ys.min()), int(ys.max())
+                x0_4, x1_4 = int(xs.min()), int(xs.max())
+                ink_4 = (c_gray[y0_4:y1_4 + 1, x0_4:x1_4 + 1] < 175)
+                top_4 = np.where(np.any(ink_4[:max(2, int(0.25 * ink_h)), :], axis=0))[0]
+                mid_4 = np.where(np.any(ink_4[int(0.40 * ink_h):int(0.80 * ink_h), :], axis=0))[0]
+                top_gap_4 = (int(top_4.max() - top_4.min() + 1) - len(top_4)) / ink_w if len(top_4) else 0.0
+                mid_w_4 = (int(mid_4.max() - mid_4.min() + 1) / ink_w) if len(mid_4) else 0.0
+                if top_gap_4 >= 0.25 and mid_w_4 >= 0.80:
+                    d, d_conf = "4", 0.65
+            if d in ("4", "5") and d_conf < 0.25 and ink_h >= 20 and ink_w >= 14:
+                y0_9, y1_9 = int(ys.min()), int(ys.max())
+                x0_9, x1_9 = int(xs.min()), int(xs.max())
+                ink_9 = (c_gray[y0_9:y1_9 + 1, x0_9:x1_9 + 1] < 175)
+                top_9 = np.where(np.any(ink_9[:max(1, ink_h // 4), :], axis=0))[0]
+                mid_9 = np.where(np.any(ink_9[int(0.35 * ink_h):int(0.65 * ink_h), :], axis=0))[0]
+                bot_9 = np.where(np.any(ink_9[int(0.80 * ink_h):, :], axis=0))[0]
+                if len(top_9) and len(mid_9) and len(bot_9):
+                    tw9 = (int(top_9.max() - top_9.min() + 1) / ink_w)
+                    mw9 = (int(mid_9.max() - mid_9.min() + 1) / ink_w)
+                    bw9 = (int(bot_9.max() - bot_9.min() + 1) / ink_w)
+                    tgap9 = (int(top_9.max() - top_9.min() + 1) - len(top_9)) / ink_w
+                    tl9 = float(np.mean(ink_9[int(0.26 * ink_h):int(0.45 * ink_h), :max(1, int(0.30 * ink_w))]))
+                    if tw9 >= 0.65 and mw9 >= 0.65 and bw9 <= 0.35 and tgap9 <= 0.12 and tl9 >= 0.08:
+                        d, d_conf = "9", 0.55
+            if d == "2" and d_conf < 0.15 and ink_h >= 20 and ink_w >= 14:
+                y0_8, y1_8 = int(ys.min()), int(ys.max())
+                x0_8, x1_8 = int(xs.min()), int(xs.max())
+                ink_8 = (c_gray[y0_8:y1_8 + 1, x0_8:x1_8 + 1] < 175)
+                bot_8 = np.where(np.any(ink_8[int(0.85 * ink_h):, :], axis=0))[0]
+                if len(bot_8) and (int(bot_8.max() - bot_8.min() + 1) / ink_w) <= 0.38:
+                    d, d_conf = "8", 0.55
+            if d in ("", "1", "2", "3", "5") and d_conf < 0.25 and not has_loop and ink_h >= 20 and ink_w >= 14:
+                y0_7, y1_7 = int(ys.min()), int(ys.max())
+                x0_7, x1_7 = int(xs.min()), int(xs.max())
+                ink_7 = (c_gray[y0_7:y1_7 + 1, x0_7:x1_7 + 1] < 175)
+                top_7 = np.where(np.any(ink_7[:max(1, ink_h // 4), :], axis=0))[0]
+                mid_7 = np.where(np.any(ink_7[int(0.40 * ink_h):int(0.65 * ink_h), :], axis=0))[0]
+                bot_7 = np.where(np.any(ink_7[int(0.80 * ink_h):, :], axis=0))[0]
+                tl_7 = float(np.mean(ink_7[int(0.26 * ink_h):int(0.50 * ink_h), :max(1, int(0.35 * ink_w))]))
+                if len(top_7) and len(mid_7) and len(bot_7) and tl_7 < 0.08:
+                    tw7 = int(top_7.max() - top_7.min() + 1) / ink_w
+                    mw7 = int(mid_7.max() - mid_7.min() + 1) / ink_w
+                    bw7 = int(bot_7.max() - bot_7.min() + 1) / ink_w
+                    if tw7 >= 0.70 and mw7 <= 0.40 and bw7 <= 0.35:
+                        d, d_conf = "7", 0.65
+            if d == "0" and d_conf < 0.35 and ink_h >= 20 and ink_w >= 14:
+                y0_h, y1_h = int(ys.min()), int(ys.max())
+                x0_h, x1_h = int(xs.min()), int(xs.max())
+                ink_h_bin = (c_gray[y0_h:y1_h + 1, x0_h:x1_h + 1] < 175).astype(np.uint8) * 255
+                cnts_h, hier_h = cv2.findContours(ink_h_bin, cv2.RETR_CCOMP, cv2.CHAIN_APPROX_SIMPLE)
+                if hier_h is not None:
+                    big_holes = sum(
+                        1 for ih_i, hh_i in enumerate(hier_h[0])
+                        if hh_i[3] != -1 and cv2.contourArea(cnts_h[ih_i]) >= 15
+                    )
+                    if big_holes >= 2:
+                        d, d_conf = "8", 0.65
+            elif d == "6" and d_conf < 0.45 and has_loop:
+                y0_0, y1_0 = int(ys.min()), int(ys.max())
+                x0_0, x1_0 = int(xs.min()), int(xs.max())
+                ink_0 = (c_gray[y0_0:y1_0 + 1, x0_0:x1_0 + 1] < 175)
+                tr_0 = float(np.mean(ink_0[:max(1, int(0.35 * ink_h)), int(0.55 * ink_w):]))
+                mr_0 = float(np.mean(ink_0[int(0.25 * ink_h):max(int(0.25 * ink_h) + 1, int(0.50 * ink_h)), int(0.60 * ink_w):]))
+                if tr_0 >= 0.25 and mr_0 >= 0.20:
+                    d, d_conf = "0", max(d_conf, 0.55)
+            elif d == "1" and not has_loop and ink_w >= 0.45 * ink_h:
+                # Wide stroke classified as '1' (e.g. open-top '4' with strong right stem); cross-check with padded RapidOCR
+                pad_c = cv2.copyMakeBorder(b_crop, 15, 15, 25, 25, cv2.BORDER_CONSTANT, value=[255, 255, 255])
+                hh_c, ww_c = pad_c.shape[:2]
+                sc_c = cv2.resize(pad_c, (max(1, int(ww_c * 48.0 / hh_c)), 48), interpolation=cv2.INTER_AREA)
+                preds_c, _ = self.ocr.text_recognizer([sc_c])
+                if preds_c:
+                    txt_c = preds_c[0][0].strip()
+                    mapped_c = id_char_map.get(txt_c, txt_c if txt_c.isdigit() else "")
+                    if mapped_c.isdigit() and len(mapped_c) == 1 and float(preds_c[0][1]) >= 0.50:
+                        d, d_conf = mapped_c, max(d_conf, float(preds_c[0][1]))
+                    elif len(txt_c) >= 2 and txt_c[-1].isdigit() and float(preds_c[0][1]) >= 0.50:
+                        d, d_conf = txt_c[-1], max(d_conf, float(preds_c[0][1]))
+            if d == "1" and not has_loop:
+                non_loop_one_idxs.add(len(box_digs))
+                if ink_h >= 2.1 * ink_w and ink_h >= 18:
+                    narrow_one_idxs.add(len(box_digs))
             if d:
                 box_digs.append((d, d_conf))
 
@@ -972,13 +1104,30 @@ class OCREngine:
             id_digits = ""
         elif len(id_digits) != n_occ:
             # Never let full-box OCR add phantom digits from empty boxes/borders beyond occupied boxes
-            if cell_avg_c >= 0.35 or len(id_digits) > n_occ:
+            if cell_avg_c >= 0.05 or not id_digits or len(id_digits) > n_occ:
                 id_digits = cell_str
-        elif cell_min_c >= 0.60 and (c_idno < 0.75 or cell_avg_c >= c_idno):
+        elif (
+            cell_min_c >= 0.60
+            and (c_idno < 0.75 or cell_avg_c >= c_idno)
+        ) or (c_idno < 0.45 and not unicodedata.normalize('NFKC', raw_idno).strip().isdigit()):
             id_digits = cell_str
+        elif (crossed_seven_idxs or non_loop_one_idxs) and c_idno < 0.85:
+            id_chars = list(id_digits)
+            for idx_7 in crossed_seven_idxs:
+                if 0 <= idx_7 < len(id_chars):
+                    id_chars[idx_7] = "7"
+            if c_idno < 0.65:
+                for idx_1 in non_loop_one_idxs:
+                    if 0 <= idx_1 < len(id_chars) and id_chars[idx_1] == "0":
+                        id_chars[idx_1] = "1"
+            if c_idno < 0.75:
+                for idx_1n in narrow_one_idxs:
+                    if 0 <= idx_1n < len(id_chars) and id_chars[idx_1n] in ("0", "7", "4"):
+                        id_chars[idx_1n] = "1"
+            id_digits = "".join(id_chars)
 
         # Fallback for swapped B No./ID No. or B No. written just below the box
-        if b_clean.isdigit() and len(b_clean) <= 3 and (not id_digits or c_idno < 0.50):
+        if b_clean.isdigit() and len(b_clean) <= 3 and not id_digits:
             id_digits = b_clean
             b_clean = ""
         if not b_clean or (len(b_clean) == 1 and c_bno < 0.45):
@@ -1020,11 +1169,34 @@ class OCREngine:
                 if len(comps) >= 3 or comps[-1][2] >= 28:
                     b_clean = "T14"
 
+        # Batch-level B No. reconciliation using dynamically learned batch codes from sample sheets + roster
+        if valid_bnos:
+            from difflib import SequenceMatcher
+            norm_valid = {str(b).strip().upper() for b in valid_bnos if b}
+            dom_u = str(dominant_bno).strip().upper() if dominant_bno else ""
+            if len(norm_valid) == 1 and (not b_clean or (b_clean not in norm_valid and c_bno < 0.65)):
+                b_clean = next(iter(norm_valid))
+            elif b_clean and b_clean not in norm_valid and norm_valid:
+                best_b, best_br = "", 0.0
+                for vb in norm_valid:
+                    r_b = SequenceMatcher(None, b_clean, vb).ratio()
+                    if r_b > best_br or (r_b == best_br and dom_u and vb == dom_u):
+                        best_br, best_b = r_b, vb
+                if (len(b_clean) == 2 and len(best_b) == 2 and best_br >= 0.50) or best_br >= 0.60:
+                    b_clean = best_b
+                elif dom_u and dom_u in norm_valid and (len(b_clean) <= 2 or c_bno < 0.75 or (b_clean[0] == dom_u[0])):
+                    b_clean = dom_u
+            elif not b_clean and dom_u and dom_u in norm_valid:
+                b_clean = dom_u
+
         # Reconcile against 20Q roster if available
+        roster_name_mismatch = False
+        saw_ht_name_mismatch = False
         if roster:
             from difflib import SequenceMatcher
             best_rec = None
             best_sc = 0.0
+            exact_ht_mismatch_rec = None
             id_cmp = id_digits.lstrip("0") or "0" if id_digits else ""
             for rec in roster:
                 r_bno = str(rec.get("b_no", "")).strip().upper()
@@ -1041,14 +1213,21 @@ class OCREngine:
                     b_match = bool(b_clean and b_clean == r_bno)
                     i_sim = SequenceMatcher(None, id_cmp, r_id_cmp).ratio() if id_cmp else 0.0
                     i_match = bool(id_cmp and id_cmp == r_id_cmp)
+                    one_digit_diff = (
+                        len(id_cmp) == len(r_id_cmp)
+                        and len(id_cmp) >= 2
+                        and sum(a != b for a, b in zip(id_cmp, r_id_cmp)) <= 1
+                    )
                     if b_match and i_match:
-                        if name_final and len(name_final.strip()) >= 4 and name_conf >= 0.45 and n_sim < 0.25:
-                            sc = 0.65  # Do not overwrite a readable candidate name with a completely different roster name
+                        if name_final and len(name_final.strip()) >= 4 and name_conf >= 0.35 and n_sim < 0.50:
+                            sc = 0.65  # Do not overwrite a readable candidate name with a mismatched roster name
+                            saw_ht_name_mismatch = True
+                            exact_ht_mismatch_rec = (r_bno, r_idno, r_name, r_id_cmp)
                         else:
                             sc = 0.90 + 0.10 * n_sim
                     elif i_match and n_sim >= 0.45:
                         sc = 0.70 + 0.30 * n_sim
-                    elif i_sim >= 0.65 and n_sim >= 0.65:
+                    elif (i_sim >= 0.65 and (len(id_cmp) > 3 or one_digit_diff)) and n_sim >= 0.75:
                         sc = 0.45 * i_sim + 0.55 * n_sim + (0.10 if b_match else 0.0)
                     elif n_sim >= 0.85 and (b_match or not id_digits or len(id_digits) <= 4):
                         sc = n_sim * 0.90
@@ -1061,6 +1240,11 @@ class OCREngine:
                 if sc > best_sc:
                     best_sc = sc
                     best_rec = (r_bno, r_idno, r_name, r_id_cmp)
+            # If the sheet's exact B No. + ID No. exists in the roster with a different name,
+            # do not let a weak partial match (sc < 0.85) hijack it to a different ID.
+            if saw_ht_name_mismatch and best_rec and best_rec != exact_ht_mismatch_rec and best_sc < 0.85:
+                best_rec = None
+                best_sc = 0.0
             if best_rec and best_sc >= 0.70:
                 if best_rec[0]:
                     b_clean = best_rec[0]
@@ -1068,6 +1252,8 @@ class OCREngine:
                     id_digits = best_rec[1]
                 if best_rec[2]:
                     name_final = best_rec[2]
+            elif saw_ht_name_mismatch:
+                roster_name_mismatch = True
 
         combined_id = f"{b_clean}-{id_digits}" if (b_clean and id_digits) else (id_digits or b_clean)
         confs = [c for c in (c_bno, c_idno, name_conf) if c > 0.05]
@@ -1082,6 +1268,7 @@ class OCREngine:
                 "ht_raw": np.hstack([bno_raw, idno_raw_full]),
                 "name_raw": name_raw,
                 "ht_missing_on_sheet": not bool(b_clean or id_digits),
+                "roster_name_mismatch": roster_name_mismatch,
                 "b_no": b_clean,
                 "id_no": id_digits,
             }

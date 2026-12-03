@@ -40,8 +40,6 @@ Source: "dist\OMREvaluationSystem\*"; DestDir: "{app}"; Flags: ignoreversion rec
 ; Application icon
 Source: "resources\app_icon.ico"; DestDir: "{app}\resources"; Flags: ignoreversion
 Source: "resources\app_icon.png"; DestDir: "{app}\resources"; Flags: ignoreversion
-; License key generation utility (optional)
-Source: "c:\Projects\PC\Syam\generate_key.py"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
 
 [Icons]
 Name: "{autoprograms}\{#MyAppName}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; WorkingDir: "{app}"; IconFilename: "{app}\resources\app_icon.ico"

@@ -15,6 +15,7 @@ import time
 import uuid
 import hmac
 import hashlib
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Tuple, Dict, Any, Optional
 
@@ -57,20 +58,43 @@ def get_machine_id() -> str:
     return f"OMR-{digest[0:4]}-{digest[4:8]}-{digest[8:12]}"
 
 
-def generate_license_key(machine_id: str) -> str:
+def generate_license_key(
+    machine_id: str,
+    days: Optional[int] = None,
+    expiry_date: Optional[str] = None
+) -> str:
     """
-    Generates the official valid activation key for a given Machine ID.
-    Format: XXXX-XXXX-XXXX-XXXX
+    Generates an official valid activation key for a given Machine ID.
+    - Lifetime key (default): XXXX-XXXX-XXXX-XXXX
+    - Time-limited key (days or YYYYMMDD): OMR-YYYYMMDD-XXXXXXXXXXXX
     """
     norm_mid = machine_id.strip().upper()
+    if days is not None or expiry_date is not None:
+        if expiry_date:
+            exp_str = expiry_date.strip().replace("-", "")
+        else:
+            exp_dt = datetime.now() + timedelta(days=int(days))
+            exp_str = exp_dt.strftime("%Y%m%d")
+        msg = f"{norm_mid}::{exp_str}".encode("utf-8")
+        mac = hmac.new(LICENSE_PEPPER, msg, hashlib.sha256).hexdigest().upper()
+        return f"OMR-{exp_str}-{mac[:12]}"
+
     mac = hmac.new(LICENSE_PEPPER, norm_mid.encode("utf-8"), hashlib.sha256).hexdigest().upper()
     return f"{mac[0:4]}-{mac[4:8]}-{mac[8:12]}-{mac[12:16]}"
 
 
-def verify_license_key(machine_id: str, entered_key: str) -> Tuple[bool, str]:
+def parse_and_verify_license_key(
+    machine_id: str,
+    entered_key: str,
+    now_ts: Optional[float] = None
+) -> Tuple[bool, str, Optional[datetime]]:
     """
-    Verifies if entered key is valid for this machine.
-    Supports machine-specific keys and developer master override keys.
+    Verifies if entered key is valid for this machine and not expired.
+    Supports:
+      - Timed keys: OMR-YYYYMMDD-XXXXXXXXXXXX
+      - Legacy lifetime keys: XXXX-XXXX-XXXX-XXXX
+      - Developer master override key
+    Returns: (is_valid, message, expiry_datetime_or_None)
     """
     norm_mid = machine_id.strip().upper()
     clean_entered = entered_key.strip().upper().replace(" ", "").replace("-", "")
@@ -78,13 +102,38 @@ def verify_license_key(machine_id: str, entered_key: str) -> Tuple[bool, str]:
     # Universal Developer Master Override
     master_key = "MASTEROMRPRO2026"
     if clean_entered == master_key:
-        return True, "Master License Activated"
+        return True, "Master License Activated", None
+
+    # Timed key format: OMR + 8-digit YYYYMMDD + 12-char HMAC
+    if clean_entered.startswith("OMR") and len(clean_entered) == 23:
+        exp_str = clean_entered[3:11]
+        sig_part = clean_entered[11:23]
+        if exp_str.isdigit():
+            try:
+                exp_dt = datetime.strptime(exp_str, "%Y%m%d").replace(hour=23, minute=59, second=59)
+            except ValueError:
+                return False, "Invalid expiration date in license key.", None
+            expected_mac = hmac.new(
+                LICENSE_PEPPER, f"{norm_mid}::{exp_str}".encode("utf-8"), hashlib.sha256
+            ).hexdigest().upper()[:12]
+            if not hmac.compare_digest(sig_part, expected_mac):
+                return False, "Invalid activation key for this machine.", None
+            check_ts = now_ts if now_ts is not None else time.time()
+            if check_ts > exp_dt.timestamp():
+                return False, f"License key expired on {exp_dt.strftime('%Y-%m-%d')}. Please renew.", exp_dt
+            return True, f"Timed License Verified (Valid until {exp_dt.strftime('%Y-%m-%d')})", exp_dt
 
     expected_key = generate_license_key(norm_mid).replace("-", "")
     if clean_entered == expected_key:
-        return True, "Machine License Verified"
+        return True, "Machine License Verified", None
 
-    return False, "Invalid activation key for this machine."
+    return False, "Invalid activation key for this machine.", None
+
+
+def verify_license_key(machine_id: str, entered_key: str) -> Tuple[bool, str]:
+    """Backwards-compatible wrapper returning (is_valid, message)."""
+    ok, msg, _ = parse_and_verify_license_key(machine_id, entered_key)
+    return ok, msg
 
 
 class LicenseManager:
@@ -181,21 +230,7 @@ class LicenseManager:
 
         now = time.time()
 
-        # Check if already activated
-        if payload.get("is_activated", False):
-            key = payload.get("activation_key", "")
-            is_valid, _ = verify_license_key(self.machine_id, key)
-            if is_valid:
-                return {
-                    "status": "ACTIVATED",
-                    "machine_id": self.machine_id,
-                    "days_left": 9999,
-                    "hours_left": 99999,
-                    "is_activated": True,
-                    "message": "Full License Active (Perpetual)"
-                }
-
-        # Check anti-clock rollback
+        # Check anti-clock rollback first (applies to both trial and timed licenses)
         last_run = payload.get("last_run", 0.0)
         first_run = payload.get("first_run", now)
 
@@ -206,12 +241,47 @@ class LicenseManager:
                 "days_left": 0,
                 "hours_left": 0,
                 "is_activated": False,
-                "message": "System clock rollback detected. Trial expired. Please activate."
+                "message": "System clock rollback detected. License locked. Please contact support."
             }
 
         # Update last run time
         payload["last_run"] = now
         self._save_payload(payload)
+
+        # Check if already activated
+        if payload.get("is_activated", False):
+            key = payload.get("activation_key", "")
+            is_valid, msg, exp_dt = parse_and_verify_license_key(self.machine_id, key, now_ts=now)
+            if is_valid:
+                if exp_dt is not None:
+                    rem_sec = max(0.0, exp_dt.timestamp() - now)
+                    rem_hours = int(rem_sec / 3600)
+                    rem_days = max(1, int(rem_sec / 86400) + (1 if rem_sec % 86400 > 0 else 0))
+                    return {
+                        "status": "ACTIVATED",
+                        "machine_id": self.machine_id,
+                        "days_left": rem_days,
+                        "hours_left": rem_hours,
+                        "is_activated": True,
+                        "message": f"License Active: {rem_days} Day(s) Remaining (Expires {exp_dt.strftime('%Y-%m-%d')})"
+                    }
+                return {
+                    "status": "ACTIVATED",
+                    "machine_id": self.machine_id,
+                    "days_left": 9999,
+                    "hours_left": 99999,
+                    "is_activated": True,
+                    "message": "Full License Active (Perpetual)"
+                }
+            # Activated key has expired
+            return {
+                "status": "EXPIRED",
+                "machine_id": self.machine_id,
+                "days_left": 0,
+                "hours_left": 0,
+                "is_activated": False,
+                "message": msg
+            }
 
         # Calculate trial expiration
         elapsed = now - first_run
@@ -238,8 +308,8 @@ class LicenseManager:
             }
 
     def activate(self, key: str) -> Tuple[bool, str]:
-        """Validates key and permanently activates software on this machine."""
-        is_valid, msg = verify_license_key(self.machine_id, key)
+        """Validates key and activates software on this machine (timed or lifetime)."""
+        is_valid, msg, exp_dt = parse_and_verify_license_key(self.machine_id, key)
         if not is_valid:
             return False, msg
 
@@ -251,7 +321,9 @@ class LicenseManager:
         payload["is_activated"] = True
         payload["activation_key"] = key.strip().upper()
         self._save_payload(payload)
-        return True, "Software successfully activated! Full license unlocked."
+        if exp_dt is not None:
+            return True, f"Software activated! Valid until {exp_dt.strftime('%Y-%m-%d')}."
+        return True, "Software successfully activated! Full lifetime license unlocked."
 
 
 # Global singleton
