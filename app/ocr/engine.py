@@ -1088,6 +1088,11 @@ class OCREngine:
                         d, d_conf = mapped_c, max(d_conf, float(preds_c[0][1]))
                     elif len(txt_c) >= 2 and txt_c[-1].isdigit() and float(preds_c[0][1]) >= 0.50:
                         d, d_conf = txt_c[-1], max(d_conf, float(preds_c[0][1]))
+            if d_conf < 0.45:
+                from app.ocr.digit_bank import predict_digit
+                c_dig, c_prob = predict_digit(b_crop)
+                if c_dig and c_prob >= 0.70 and c_prob > d_conf:
+                    d, d_conf = c_dig, c_prob
             if d == "1" and not has_loop:
                 non_loop_one_idxs.add(len(box_digs))
                 if ink_h >= 2.1 * ink_w and ink_h >= 18:
@@ -1271,6 +1276,7 @@ class OCREngine:
                 "roster_name_mismatch": roster_name_mismatch,
                 "b_no": b_clean,
                 "id_no": id_digits,
+                "id_boxes_clean": cl_id,
             }
             return combined_id, name_final, avg_conf, is_valid, crops
         return combined_id, name_final, avg_conf, is_valid

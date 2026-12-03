@@ -866,6 +866,8 @@ def process_folder(
             crops_dir.mkdir(exist_ok=True)
             cv2.imwrite(str(crops_dir / f"{fpath.stem}_ht_processed.png"), crops["ht_processed"])
             cv2.imwrite(str(crops_dir / f"{fpath.stem}_name_processed.png"), crops["name_processed"])
+            if "id_boxes_clean" in crops and crops["id_boxes_clean"] is not None:
+                cv2.imwrite(str(crops_dir / f"{fpath.stem}_id_boxes.png"), crops["id_boxes_clean"])
             cv2.imwrite(str(crops_dir / f"{fpath.stem}_ht_raw.png"), crops["ht_raw"])
             cv2.imwrite(str(crops_dir / f"{fpath.stem}_name_raw.png"), crops["name_raw"])
 

@@ -753,6 +753,26 @@ class ClientWindow(QMainWindow):
 
         f_grid.addLayout(btn_box, 2, 0, 1, 2)
 
+        # Digit Training Bar (Auto-collects confirmed 20Q ID crops + 1-click offline training)
+        train_box = QHBoxLayout()
+        train_box.setSpacing(8)
+        self.lbl_digit_bank_info = QLabel()
+        self.lbl_digit_bank_info.setStyleSheet("color: #8B949E; font-size: 11px;")
+        train_box.addWidget(self.lbl_digit_bank_info, stretch=1)
+
+        btn_open_bank = QPushButton("📂 Open Training Folder")
+        btn_open_bank.setStyleSheet("background-color: #21262D; color: #E6EDF3; border: 1px solid #30363D; padding: 5px 10px; border-radius: 4px; font-size: 11px;")
+        btn_open_bank.clicked.connect(self._open_digit_bank_folder)
+        train_box.addWidget(btn_open_bank)
+
+        btn_train_bank = QPushButton("🧠 Train Digit Model")
+        btn_train_bank.setStyleSheet("background-color: #1F6FEB; color: white; padding: 5px 12px; border-radius: 4px; font-weight: bold; font-size: 11px;")
+        btn_train_bank.clicked.connect(self._train_custom_digit_model)
+        train_box.addWidget(btn_train_bank)
+
+        f_grid.addLayout(train_box, 3, 0, 1, 2)
+        self._refresh_digit_bank_label()
+
         rp_layout.addWidget(form_frame)
 
         splitter.addWidget(right_panel)
@@ -1239,6 +1259,14 @@ class ClientWindow(QMainWindow):
         # Update Excel spreadsheet file on disk
         self._sync_corrections_to_excel()
 
+        # Auto-save confirmed 20Q digit crops into local digit_bank for future training
+        if new_ht and self.batch_folder:
+            from app.ocr.digit_bank import save_corrected_20q_digits
+            stem = Path(record["File Name"]).stem
+            id_boxes_path = self.batch_folder / "processed_crops" / f"{stem}_id_boxes.png"
+            if save_corrected_20q_digits(id_boxes_path, new_ht, stem) > 0:
+                self._refresh_digit_bank_label()
+
         # Refresh Results Table
         self._populate_results_table(self.results)
 
@@ -1247,6 +1275,25 @@ class ClientWindow(QMainWindow):
         self._populate_review_pallet(self.results)
         if curr_row < self.list_reviews.count():
             self.list_reviews.setCurrentRow(curr_row)
+
+    def _refresh_digit_bank_label(self):
+        from app.ocr.digit_bank import get_digit_bank_counts
+        counts = get_digit_bank_counts()
+        total = sum(counts.values())
+        self.lbl_digit_bank_info.setText(f"Digit Bank: {total} saved samples (0-9)")
+
+    def _open_digit_bank_folder(self):
+        from app.ocr.digit_bank import get_digit_bank_dir
+        os.startfile(str(get_digit_bank_dir()))
+
+    def _train_custom_digit_model(self):
+        from app.ocr.digit_bank import train_digit_model
+        ok, msg, _ = train_digit_model()
+        self._refresh_digit_bank_label()
+        if ok:
+            QMessageBox.information(self, "Digit Model Trained", msg)
+        else:
+            QMessageBox.warning(self, "Not Enough Samples", msg)
 
     def _sync_corrections_to_excel(self):
         """Immediately writes updated records to the generated Excel spreadsheet."""
