@@ -735,13 +735,18 @@ class OCREngine:
 
                 if set(c_parts) == set(r_parts) and len(c_parts) >= 2:
                     name_score = 1.0
+                elif s2 >= 0.80:
+                    name_score = max(base_sim, 0.90 + s2 * 0.09)
 
                 if name_score == 0.0:
-                    # Initial check (e.g. 'B' matches 'B' or 'BANGI')
+                    # Initial check (e.g. 'B' matches 'B' or 'BANGI'; full first words >= 3 chars must match >= 0.60)
                     initial_match = False
                     if c_parts and r_parts and c_parts[0][0] == r_parts[0][0]:
-                        initial_match = True
-                    elif name_nospace and rn_nospace and name_nospace[0] == rn_nospace[0]:
+                        if len(c_parts[0]) <= 2 or len(r_parts[0]) <= 2 or len(c_parts) == 1:
+                            initial_match = True
+                        elif SequenceMatcher(None, c_parts[0], r_parts[0]).ratio() >= 0.60:
+                            initial_match = True
+                    elif name_nospace and rn_nospace and not c_parts and name_nospace[0] == rn_nospace[0]:
                         initial_match = True
 
                     main_c = c_parts[-1] if c_parts else name_nospace
@@ -832,7 +837,8 @@ class OCREngine:
                 best_score = total_score
                 best_match = record
 
-        if best_match and best_score >= 0.65:
+        min_accept_score = 0.65 if has_cand_ht else 0.75
+        if best_match and best_score >= min_accept_score:
             return best_match.get("roll"), best_match.get("name")
         return None, None
 
@@ -850,11 +856,51 @@ class OCREngine:
         Returns standard 4-tuple (or 5-tuple with crops dict including 'b_no' and 'id_no').
         """
         name_raw = aligned_bgr[183:240, 445:1250]
-        bno_raw = aligned_bgr[188:238, 1295:1383]
-        idno_raw_full = aligned_bgr[188:238, 1376:1502]
-        idno_raw = aligned_bgr[192:232, 1380:1497]
+
+        # Dynamic red-line grid detection for B No. and 3-cell ID No. (fallback to fixed coords if faded)
+        bno_x0, bno_x1 = 1295, 1383
+        id_x0, id_x3 = 1380, 1496
+        try:
+            strip_ht = aligned_bgr[195:225, 1265:1515]
+            sb, sg, sr = cv2.split(strip_ht)
+            red_col = ((sr.astype(int) - sg.astype(int) > 35) & (sr.astype(int) - sb.astype(int) > 35)).mean(axis=0)
+            r_xs = np.where(red_col > 0.35)[0] + 1265
+            v_lines = []
+            for rx in r_xs:
+                if not v_lines or rx > v_lines[-1][-1] + 2:
+                    v_lines.append([int(rx)])
+                else:
+                    v_lines[-1].append(int(rx))
+            centers = [int(round(sum(gr) / len(gr))) for gr in v_lines]
+            for idx_c in range(len(centers) - 3):
+                c0, c1, c2, c3 = centers[idx_c:idx_c + 4]
+                if 1360 <= c0 <= 1405 and all(32 <= (b - a) <= 46 for a, b in ((c0, c1), (c1, c2), (c2, c3))):
+                    id_x0, id_x3 = c0, c3
+                    if idx_c > 0 and 55 <= (c0 - centers[idx_c - 1]) <= 95:
+                        bno_x0 = max(0, centers[idx_c - 1] - 6)
+                    else:
+                        bno_x0 = max(0, c0 - 83)
+                    bno_x1 = c0 + 3
+                    break
+        except Exception:
+            pass
+
+        bno_raw = aligned_bgr[188:238, bno_x0:bno_x1]
+        idno_raw_full = aligned_bgr[188:238, max(0, id_x0 - 4):min(aligned_bgr.shape[1], id_x3 + 6)]
+        idno_raw = aligned_bgr[192:232, id_x0:id_x3 + 1]
 
         name_final, name_conf, pad_nm = self._extract_candidate_name(name_raw, layout_type="20q")
+        if name_conf < 0.70:
+            from app.ocr.digit_bank import extract_20q_name_boxes, predict_letter
+            n_boxes = extract_20q_name_boxes(name_raw, include_internal_spaces=True)
+            if n_boxes:
+                l_preds = [predict_letter(bc) for _, bc, _ in n_boxes]
+                valid_l = [(ch, p) for ch, p in l_preds if ch]
+                if len(valid_l) == len(n_boxes) and valid_l:
+                    avg_lp = sum(p for _, p in valid_l) / len(valid_l)
+                    if avg_lp >= 0.60 and avg_lp > name_conf:
+                        name_final = re.sub(r'\s+', ' ', "".join(ch for ch, _ in valid_l)).strip()
+                        name_conf = avg_lp
 
         def _clean_20q_crop(raw_crop: np.ndarray, num_cells: int = 1, zoom: float = 1.8) -> np.ndarray:
             z = cv2.resize(raw_crop, None, fx=zoom, fy=zoom, interpolation=cv2.INTER_CUBIC)
@@ -1089,10 +1135,14 @@ class OCREngine:
                     elif len(txt_c) >= 2 and txt_c[-1].isdigit() and float(preds_c[0][1]) >= 0.50:
                         d, d_conf = txt_c[-1], max(d_conf, float(preds_c[0][1]))
             if d_conf < 0.45:
-                from app.ocr.digit_bank import predict_digit
+                from app.ocr.digit_bank import predict_digit, predict_onnx_digit
                 c_dig, c_prob = predict_digit(b_crop)
                 if c_dig and c_prob >= 0.70 and c_prob > d_conf:
                     d, d_conf = c_dig, c_prob
+                if d_conf < 0.45:
+                    o_dig, o_prob = predict_onnx_digit(b_crop)
+                    if o_dig and o_prob >= 0.75 and o_prob > d_conf:
+                        d, d_conf = o_dig, o_prob
             if d == "1" and not has_loop:
                 non_loop_one_idxs.add(len(box_digs))
                 if ink_h >= 2.1 * ink_w and ink_h >= 18:

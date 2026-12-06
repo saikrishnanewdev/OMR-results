@@ -23,7 +23,7 @@ from PySide6.QtWidgets import (
     QLabel, QLineEdit, QPushButton, QProgressBar, QTableWidget,
     QTableWidgetItem, QFileDialog, QTabWidget, QSplitter, QListWidget,
     QListWidgetItem, QFrame, QScrollArea, QHeaderView, QMessageBox,
-    QDoubleSpinBox, QSpinBox
+    QDoubleSpinBox, QSpinBox, QCheckBox
 )
 from PySide6.QtCore import Qt, QThread, Signal, Slot, QSize, QTimer, QPoint
 from PySide6.QtGui import QFont, QPixmap, QColor, QIcon, QPainter, QPolygon
@@ -760,15 +760,30 @@ class ClientWindow(QMainWindow):
         self.lbl_digit_bank_info.setStyleSheet("color: #8B949E; font-size: 11px;")
         train_box.addWidget(self.lbl_digit_bank_info, stretch=1)
 
+        self.chk_save_digits = QCheckBox("Save Digits")
+        self.chk_save_digits.setChecked(True)
+        self.chk_save_digits.setStyleSheet("color: #E6EDF3; font-size: 11px;")
+        train_box.addWidget(self.chk_save_digits)
+
+        self.chk_save_letters = QCheckBox("Save Letters")
+        self.chk_save_letters.setChecked(True)
+        self.chk_save_letters.setStyleSheet("color: #E6EDF3; font-size: 11px;")
+        train_box.addWidget(self.chk_save_letters)
+
         btn_open_bank = QPushButton("📂 Open Training Folder")
         btn_open_bank.setStyleSheet("background-color: #21262D; color: #E6EDF3; border: 1px solid #30363D; padding: 5px 10px; border-radius: 4px; font-size: 11px;")
         btn_open_bank.clicked.connect(self._open_digit_bank_folder)
         train_box.addWidget(btn_open_bank)
 
-        btn_train_bank = QPushButton("🧠 Train Digit Model")
-        btn_train_bank.setStyleSheet("background-color: #1F6FEB; color: white; padding: 5px 12px; border-radius: 4px; font-weight: bold; font-size: 11px;")
+        btn_train_bank = QPushButton("🧠 Train Digits")
+        btn_train_bank.setStyleSheet("background-color: #1F6FEB; color: white; padding: 5px 10px; border-radius: 4px; font-weight: bold; font-size: 11px;")
         btn_train_bank.clicked.connect(self._train_custom_digit_model)
         train_box.addWidget(btn_train_bank)
+
+        btn_train_letters = QPushButton("🔤 Train Letters")
+        btn_train_letters.setStyleSheet("background-color: #8957E5; color: white; padding: 5px 10px; border-radius: 4px; font-weight: bold; font-size: 11px;")
+        btn_train_letters.clicked.connect(self._train_custom_letter_model)
+        train_box.addWidget(btn_train_letters)
 
         f_grid.addLayout(train_box, 3, 0, 1, 2)
         self._refresh_digit_bank_label()
@@ -1259,12 +1274,21 @@ class ClientWindow(QMainWindow):
         # Update Excel spreadsheet file on disk
         self._sync_corrections_to_excel()
 
-        # Auto-save confirmed 20Q digit crops into local digit_bank for future training
-        if new_ht and self.batch_folder:
-            from app.ocr.digit_bank import save_corrected_20q_digits
+        # Auto-save confirmed 20Q digit & letter crops into local banks for future training
+        if self.batch_folder:
             stem = Path(record["File Name"]).stem
-            id_boxes_path = self.batch_folder / "processed_crops" / f"{stem}_id_boxes.png"
-            if save_corrected_20q_digits(id_boxes_path, new_ht, stem) > 0:
+            updated_bank = False
+            if new_ht and self.chk_save_digits.isChecked():
+                from app.ocr.digit_bank import save_corrected_20q_digits
+                id_boxes_path = self.batch_folder / "processed_crops" / f"{stem}_id_boxes.png"
+                if save_corrected_20q_digits(id_boxes_path, new_ht, stem) > 0:
+                    updated_bank = True
+            if new_name and self.chk_save_letters.isChecked():
+                from app.ocr.digit_bank import save_corrected_20q_letters
+                name_raw_path = self.batch_folder / "processed_crops" / f"{stem}_name_raw.png"
+                if save_corrected_20q_letters(name_raw_path, new_name, stem) > 0:
+                    updated_bank = True
+            if updated_bank:
                 self._refresh_digit_bank_label()
 
         # Refresh Results Table
@@ -1277,14 +1301,14 @@ class ClientWindow(QMainWindow):
             self.list_reviews.setCurrentRow(curr_row)
 
     def _refresh_digit_bank_label(self):
-        from app.ocr.digit_bank import get_digit_bank_counts
-        counts = get_digit_bank_counts()
-        total = sum(counts.values())
-        self.lbl_digit_bank_info.setText(f"Digit Bank: {total} saved samples (0-9)")
+        from app.ocr.digit_bank import get_digit_bank_counts, get_letter_bank_counts
+        d_total = sum(get_digit_bank_counts().values())
+        l_total = sum(get_letter_bank_counts().values())
+        self.lbl_digit_bank_info.setText(f"Bank: {d_total} digits | {l_total} letters")
 
     def _open_digit_bank_folder(self):
         from app.ocr.digit_bank import get_digit_bank_dir
-        os.startfile(str(get_digit_bank_dir()))
+        os.startfile(str(get_digit_bank_dir().parent))
 
     def _train_custom_digit_model(self):
         from app.ocr.digit_bank import train_digit_model
@@ -1292,6 +1316,15 @@ class ClientWindow(QMainWindow):
         self._refresh_digit_bank_label()
         if ok:
             QMessageBox.information(self, "Digit Model Trained", msg)
+        else:
+            QMessageBox.warning(self, "Not Enough Samples", msg)
+
+    def _train_custom_letter_model(self):
+        from app.ocr.digit_bank import train_letter_model
+        ok, msg, _ = train_letter_model()
+        self._refresh_digit_bank_label()
+        if ok:
+            QMessageBox.information(self, "Letter Model Trained", msg)
         else:
             QMessageBox.warning(self, "Not Enough Samples", msg)
 
