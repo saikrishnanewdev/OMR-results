@@ -993,7 +993,7 @@ class OCREngine:
             mid_w = int(mid_cols.max() - mid_cols.min() + 1)
             bot_w = int(bot_cols.max() - bot_cols.min() + 1)
             tl_fill = float(np.mean(ink[int(0.26 * ih):int(0.45 * ih), :max(1, int(0.30 * iw))]))
-            return (top_w >= 0.50 * iw) and (mid_w >= 0.55 * iw) and (bot_w <= 0.45 * iw) and (tl_fill < 0.08)
+            return (top_w >= 0.50 * iw) and (mid_w >= 0.55 * iw) and (bot_w <= 0.45 * iw) and (tl_fill < 0.04)
 
         # Box-first 3-box recognition for ID No. (empty boxes are spaces, never 0 or 1)
         cl_id = _clean_20q_crop(idno_raw, num_cells=3)
@@ -1002,6 +1002,7 @@ class OCREngine:
         crossed_seven_idxs = set()
         non_loop_one_idxs = set()
         narrow_one_idxs = set()
+        two_hole_eight_idxs = set()
         for b in range(3):
             b_crop = cl_id[4:-4, int(b * bw_id + 6):int((b + 1) * bw_id - 6)]
             c_gray = cv2.cvtColor(b_crop, cv2.COLOR_BGR2GRAY)
@@ -1038,7 +1039,19 @@ class OCREngine:
 
             d, d_conf = self.classify_digit_box(b_crop)
             has_loop = _has_hollow_loop(c_gray)
-            if (d in ("", "0", "1", "2", "3", "5", "7") or d_conf < 0.80) and _is_crossed_seven(c_gray):
+            if d_conf < 0.45:
+                from app.ocr.digit_bank import predict_digit, predict_onnx_digit
+                c_dig, c_prob = predict_digit(b_crop)
+                if c_dig and c_prob >= 0.70 and c_prob > d_conf:
+                    d, d_conf = c_dig, c_prob
+                if d_conf < 0.45 or c_prob < 0.75:
+                    o_dig, o_prob = predict_onnx_digit(b_crop)
+                    if o_dig and (
+                        (d_conf < 0.45 and o_prob >= 0.75 and o_prob > d_conf)
+                        or (o_prob >= 0.95 and o_prob > d_conf)
+                    ):
+                        d, d_conf = o_dig, o_prob
+            if (d in ("", "0", "1", "2", "3", "5", "7") or d_conf < 0.80) and not (d != "7" and d_conf >= 0.85) and not has_loop and _is_crossed_seven(c_gray):
                 d, d_conf = "7", max(d_conf, 0.75)
                 crossed_seven_idxs.add(len(box_digs))
             elif ink_h >= 2.2 * ink_w and ink_h >= 18 and (d_conf < 0.70 or (d == "0" and ink_h >= 2.5 * ink_w and not has_loop)):
@@ -1101,7 +1114,7 @@ class OCREngine:
                     bw7 = int(bot_7.max() - bot_7.min() + 1) / ink_w
                     if tw7 >= 0.70 and mw7 <= 0.40 and bw7 <= 0.35:
                         d, d_conf = "7", 0.65
-            if d == "0" and d_conf < 0.35 and ink_h >= 20 and ink_w >= 14:
+            if d in ("", "0", "2", "3", "5", "6", "8", "9") and ink_h >= 20 and ink_w >= 14 and not (d != "8" and d_conf >= 0.85):
                 y0_h, y1_h = int(ys.min()), int(ys.max())
                 x0_h, x1_h = int(xs.min()), int(xs.max())
                 ink_h_bin = (c_gray[y0_h:y1_h + 1, x0_h:x1_h + 1] < 175).astype(np.uint8) * 255
@@ -1109,10 +1122,11 @@ class OCREngine:
                 if hier_h is not None:
                     big_holes = sum(
                         1 for ih_i, hh_i in enumerate(hier_h[0])
-                        if hh_i[3] != -1 and cv2.contourArea(cnts_h[ih_i]) >= 15
+                        if hh_i[3] != -1 and cv2.contourArea(cnts_h[ih_i]) >= 20
                     )
                     if big_holes >= 2:
-                        d, d_conf = "8", 0.65
+                        d, d_conf = "8", max(d_conf, 0.75)
+                        two_hole_eight_idxs.add(len(box_digs))
             elif d == "6" and d_conf < 0.45 and has_loop:
                 y0_0, y1_0 = int(ys.min()), int(ys.max())
                 x0_0, x1_0 = int(xs.min()), int(xs.max())
@@ -1134,15 +1148,6 @@ class OCREngine:
                         d, d_conf = mapped_c, max(d_conf, float(preds_c[0][1]))
                     elif len(txt_c) >= 2 and txt_c[-1].isdigit() and float(preds_c[0][1]) >= 0.50:
                         d, d_conf = txt_c[-1], max(d_conf, float(preds_c[0][1]))
-            if d_conf < 0.45:
-                from app.ocr.digit_bank import predict_digit, predict_onnx_digit
-                c_dig, c_prob = predict_digit(b_crop)
-                if c_dig and c_prob >= 0.70 and c_prob > d_conf:
-                    d, d_conf = c_dig, c_prob
-                if d_conf < 0.45:
-                    o_dig, o_prob = predict_onnx_digit(b_crop)
-                    if o_dig and o_prob >= 0.75 and o_prob > d_conf:
-                        d, d_conf = o_dig, o_prob
             if d == "1" and not has_loop:
                 non_loop_one_idxs.add(len(box_digs))
                 if ink_h >= 2.1 * ink_w and ink_h >= 18:
@@ -1166,11 +1171,12 @@ class OCREngine:
             and (c_idno < 0.75 or cell_avg_c >= c_idno)
         ) or (c_idno < 0.45 and not unicodedata.normalize('NFKC', raw_idno).strip().isdigit()):
             id_digits = cell_str
-        elif (crossed_seven_idxs or non_loop_one_idxs) and c_idno < 0.85:
+        elif (crossed_seven_idxs or non_loop_one_idxs or narrow_one_idxs or two_hole_eight_idxs) and c_idno < 0.90:
             id_chars = list(id_digits)
-            for idx_7 in crossed_seven_idxs:
-                if 0 <= idx_7 < len(id_chars):
-                    id_chars[idx_7] = "7"
+            if c_idno < 0.85:
+                for idx_7 in crossed_seven_idxs:
+                    if 0 <= idx_7 < len(id_chars):
+                        id_chars[idx_7] = "7"
             if c_idno < 0.65:
                 for idx_1 in non_loop_one_idxs:
                     if 0 <= idx_1 < len(id_chars) and id_chars[idx_1] == "0":
@@ -1179,6 +1185,9 @@ class OCREngine:
                 for idx_1n in narrow_one_idxs:
                     if 0 <= idx_1n < len(id_chars) and id_chars[idx_1n] in ("0", "7", "4"):
                         id_chars[idx_1n] = "1"
+            for idx_8 in two_hole_eight_idxs:
+                if 0 <= idx_8 < len(id_chars) and id_chars[idx_8] in ("0", "2", "3", "5", "6", "9"):
+                    id_chars[idx_8] = "8"
             id_digits = "".join(id_chars)
 
         # Fallback for swapped B No./ID No. or B No. written just below the box
@@ -1307,7 +1316,9 @@ class OCREngine:
                     id_digits = best_rec[1]
                 if best_rec[2]:
                     name_final = best_rec[2]
-            elif saw_ht_name_mismatch:
+            elif saw_ht_name_mismatch and exact_ht_mismatch_rec:
+                if exact_ht_mismatch_rec[2]:
+                    name_final = exact_ht_mismatch_rec[2]
                 roster_name_mismatch = True
 
         combined_id = f"{b_clean}-{id_digits}" if (b_clean and id_digits) else (id_digits or b_clean)

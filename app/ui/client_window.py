@@ -26,7 +26,7 @@ from PySide6.QtWidgets import (
     QDoubleSpinBox, QSpinBox, QCheckBox
 )
 from PySide6.QtCore import Qt, QThread, Signal, Slot, QSize, QTimer, QPoint
-from PySide6.QtGui import QFont, QPixmap, QColor, QIcon, QPainter, QPolygon
+from PySide6.QtGui import QFont, QPixmap, QColor, QIcon, QPainter, QPolygon, QShortcut, QKeySequence
 
 import pandas as pd
 import openpyxl
@@ -723,6 +723,7 @@ class ClientWindow(QMainWindow):
         self.edit_ht.setFont(QFont("Consolas", 11, QFont.Bold))
         self.edit_ht.setStyleSheet("background-color: #0D1117; color: #58A6FF; border: 1px solid #30363D; padding: 6px; border-radius: 4px;")
         self.edit_ht.textChanged.connect(lambda t: self.edit_ht.setText(t.upper()))
+        self.edit_ht.returnPressed.connect(self._save_current_correction)
         f_grid.addWidget(self.edit_ht, 0, 1)
 
         f_grid.addWidget(QLabel("Candidate Name:"), 1, 0)
@@ -730,6 +731,7 @@ class ClientWindow(QMainWindow):
         self.edit_name.setFont(QFont("Consolas", 11, QFont.Bold))
         self.edit_name.setStyleSheet("background-color: #0D1117; color: #58A6FF; border: 1px solid #30363D; padding: 6px; border-radius: 4px;")
         self.edit_name.textChanged.connect(lambda t: self.edit_name.setText(t.upper()))
+        self.edit_name.returnPressed.connect(self._save_current_correction)
         f_grid.addWidget(self.edit_name, 1, 1)
 
         # Action Buttons
@@ -737,21 +739,30 @@ class ClientWindow(QMainWindow):
         btn_box.setSpacing(10)
 
         self.btn_prev_review = QPushButton("⏮ Previous")
+        self.btn_prev_review.setToolTip("Shortcut: Left Arrow (or Ctrl+Left while editing)")
         self.btn_prev_review.setStyleSheet("background-color: #30363D; color: white; padding: 8px 16px; border-radius: 4px; font-weight: bold;")
         self.btn_prev_review.clicked.connect(self._prev_review_sheet)
         btn_box.addWidget(self.btn_prev_review)
 
         self.btn_save_review = QPushButton("💾 CONFIRM & UPDATE EXCEL")
+        self.btn_save_review.setToolTip("Shortcut: Enter")
         self.btn_save_review.setStyleSheet("background-color: #238636; color: white; padding: 8px 24px; border-radius: 4px; font-weight: bold; font-size: 12px;")
         self.btn_save_review.clicked.connect(self._save_current_correction)
         btn_box.addWidget(self.btn_save_review, stretch=1)
 
         self.btn_next_review = QPushButton("Next ⏭")
+        self.btn_next_review.setToolTip("Shortcut: Right Arrow (or Ctrl+Right while editing)")
         self.btn_next_review.setStyleSheet("background-color: #30363D; color: white; padding: 8px 16px; border-radius: 4px; font-weight: bold;")
         self.btn_next_review.clicked.connect(self._next_review_sheet)
         btn_box.addWidget(self.btn_next_review)
 
         f_grid.addLayout(btn_box, 2, 0, 1, 2)
+
+        # Keyboard shortcuts for Review Pallet
+        QShortcut(QKeySequence("Ctrl+Left"), self.tab_review, self._prev_review_sheet)
+        QShortcut(QKeySequence("Ctrl+Right"), self.tab_review, self._next_review_sheet)
+        QShortcut(QKeySequence(Qt.Key_Return), self.tab_review, self._shortcut_save_review)
+        QShortcut(QKeySequence(Qt.Key_Enter), self.tab_review, self._shortcut_save_review)
 
         # Digit Training Bar (Auto-collects confirmed 20Q ID crops + 1-click offline training)
         train_box = QHBoxLayout()
@@ -1299,6 +1310,22 @@ class ClientWindow(QMainWindow):
         self._populate_review_pallet(self.results)
         if curr_row < self.list_reviews.count():
             self.list_reviews.setCurrentRow(curr_row)
+
+    def keyPressEvent(self, event):
+        if self.tabs.currentWidget() == self.tab_review and not (self.edit_ht.hasFocus() or self.edit_name.hasFocus()):
+            if event.key() == Qt.Key_Left:
+                self._prev_review_sheet()
+                event.accept()
+                return
+            if event.key() == Qt.Key_Right:
+                self._next_review_sheet()
+                event.accept()
+                return
+        super().keyPressEvent(event)
+
+    def _shortcut_save_review(self):
+        if self.tabs.currentWidget() == self.tab_review and not (self.edit_ht.hasFocus() or self.edit_name.hasFocus()):
+            self._save_current_correction()
 
     def _refresh_digit_bank_label(self):
         from app.ocr.digit_bank import get_digit_bank_counts, get_letter_bank_counts

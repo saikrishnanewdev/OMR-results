@@ -8,6 +8,7 @@ __pycache__/
 build/
 dist/
 dist_onefile/
+installer_output/
 
 # Runtime directories
 logs/

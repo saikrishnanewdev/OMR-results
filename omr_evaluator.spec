@@ -16,6 +16,9 @@ datas = [
     ('resources/app_icon.ico', 'resources'),
     ('resources/spin_up.png', 'resources'),
     ('resources/spin_down.png', 'resources'),
+    ('resources/custom_digit_model.pkl', 'resources'),
+    ('resources/custom_letter_model.pkl', 'resources'),
+    ('resources/mnist_digit.onnx', 'resources'),
 ]
 
 if rapidocr_dir:
@@ -30,7 +33,13 @@ a = Analysis(
         'app.ui.client_window',
         'app.ui.license_dialog',
         'app.security.license_manager',
+        'app.ocr.digit_bank',
         'extract_identities_to_excel',
+        'sklearn',
+        'sklearn.pipeline',
+        'sklearn.preprocessing',
+        'sklearn.svm',
+        'scipy',
         'PySide6.QtCore',
         'PySide6.QtGui',
         'PySide6.QtWidgets',
@@ -53,7 +62,7 @@ a = Analysis(
     runtime_hooks=[],
     excludes=[
         'torch', 'torchvision', 'torchaudio', 'transformers', 'huggingface_hub',
-        'scipy', 'matplotlib', 'gradio', 'gradio_client', 'boto3', 'botocore',
+        'matplotlib', 'gradio', 'gradio_client', 'boto3', 'botocore',
         'playwright', 'fastapi', 'flask', 'sqlalchemy', 'fsspec', 'alembic',
         'gevent', 'yfinance', 'sympy', 'peewee', 'darkdetect', 'customtkinter'
     ],
